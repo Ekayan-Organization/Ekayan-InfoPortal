@@ -213,9 +213,17 @@ def approve_opportunity():
     except Exception as e:
         print(f"[Server] ⚠ WhatsApp notification skipped: {e}")
 
+    tg_sent = False
+    try:
+        from telegram_notify import notify_channel_new_opportunity
+        tg_sent = notify_channel_new_opportunity(item)
+    except Exception as e:
+        print(f"[Server] ⚠ Telegram notification skipped: {e}")
+
     return jsonify({
         "success": True,
         "whatsapp_sent": wa_sent,
+        "telegram_sent": tg_sent,
         "opportunity": item
     }), 200
 

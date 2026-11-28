@@ -185,7 +185,7 @@ async function handleApprove(id) {
   if (typeof renderTable === 'function') await renderTable();
 
   if (item) {
-    // Also notify the server so it can trigger WhatsApp notification
+    // Also notify the server so it can trigger WhatsApp & Telegram notifications
     try {
       const res = await fetch('/approve-opportunity', {
         method: 'POST',
@@ -193,10 +193,14 @@ async function handleApprove(id) {
         body: JSON.stringify({ id: item.id })
       });
       const data = await res.json();
-      if (data.whatsapp_sent) {
-        alert(`✅ "${item.title}" is now live!\n\n📲 WhatsApp notification sent to the group!`);
+      const sentChannels = [];
+      if (data.whatsapp_sent) sentChannels.push('WhatsApp group');
+      if (data.telegram_sent) sentChannels.push('Telegram channel');
+
+      if (sentChannels.length > 0) {
+        alert(`✅ "${item.title}" is now live!\n\n📲 Notification sent to: ${sentChannels.join(' & ')}!`);
       } else {
-        alert(`✅ "${item.title}" is now live on the public portal!\n\n(WhatsApp notifications not yet configured)`);
+        alert(`✅ "${item.title}" is now live on the public portal!\n\n(WhatsApp & Telegram notifications not yet configured)`);
       }
     } catch (err) {
       // Server not running — that's fine, just show the basic alert
