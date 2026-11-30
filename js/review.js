@@ -190,9 +190,14 @@ async function handleApprove(id) {
       const res = await fetch('/approve-opportunity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.id })
+        body: JSON.stringify({ id: item.id, opportunity: item })
       });
       const data = await res.json();
+      if (!res.ok || !data.success) {
+        alert(`✅ "${item.title}" is now live on the public portal!\n\n⚠️ Notification error: ${data.error || 'Server error'}`);
+        return;
+      }
+
       const sentChannels = [];
       if (data.whatsapp_sent) sentChannels.push('WhatsApp group');
       if (data.telegram_sent) sentChannels.push('Telegram channel');

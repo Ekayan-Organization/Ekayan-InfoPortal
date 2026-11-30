@@ -33,6 +33,20 @@ def _get_headers(content_type=False, prefer_upsert=False):
         headers["Prefer"] = "resolution=merge-duplicates"
     return headers
 
+def get_opportunity_by_id(opp_id: str):
+    """Fetch a single opportunity by ID regardless of status."""
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/opportunities?id=eq.{opp_id}&limit=1"
+    try:
+        resp = requests.get(url, headers=_get_headers(), timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, list) and len(data) > 0:
+            return data[0]
+        return None
+    except Exception as e:
+        print(f"[Supabase DB] Error fetching opportunity '{opp_id}': {e}")
+        return None
+
 def get_pending() -> list:
     """Fetch opportunities with status 'pending' from Supabase."""
     url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/opportunities?status=eq.pending&order=created_at.asc"

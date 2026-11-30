@@ -192,18 +192,18 @@ def approve_opportunity():
     if not opp_id:
         return jsonify({"success": False, "error": "Missing opportunity id"}), 400
 
-    pending = load_pending()
-    item = None
-    for entry in pending:
-        if entry.get("id") == opp_id:
-            entry["status"] = "approved"
-            item = entry
-            break
+    # Fetch by ID regardless of status, because admin.html updates Supabase to 'approved' before calling this endpoint
+    item = db.get_opportunity_by_id(opp_id)
+    if not item and isinstance(body.get("opportunity"), dict):
+        item = body.get("opportunity")
 
     if not item:
         return jsonify({"success": False, "error": f"Opportunity '{opp_id}' not found"}), 404
 
-    db.update_opportunity_status(opp_id, "approved")
+    if item.get("status") != "approved":
+        db.update_opportunity_status(opp_id, "approved")
+        item["status"] = "approved"
+
     print(f"\n[Server] ✅ Approved: {item.get('title')}")
 
     wa_sent = False
