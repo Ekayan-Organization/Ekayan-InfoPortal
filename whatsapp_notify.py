@@ -359,10 +359,41 @@ def handle_incoming_whatsapp_message(payload: dict):
         print(f"[WA Bot] Exception inside webhook handler: {e}")
  
  
+def _sync_pending_review(state: dict) -> list:
+    """Sync bot_state.pending_review with live 'pending' rows from Supabase."""
+    pending_db = db.get_pending()
+    pending_db_map = {item.get("id"): item for item in pending_db if item.get("id")}
+
+    existing = state.get("pending_review", [])
+    synced = []
+    seen_ids = set()
+
+    for entry in existing:
+        opp_id = entry.get("id")
+        if opp_id in pending_db_map and opp_id not in seen_ids:
+            synced.append(pending_db_map[opp_id])
+            seen_ids.add(opp_id)
+
+    for opp in pending_db:
+        opp_id = opp.get("id")
+        if opp_id and opp_id not in seen_ids:
+            synced.append(opp)
+            seen_ids.add(opp_id)
+
+    for idx, item in enumerate(synced):
+        item["number"] = idx + 1
+
+    if synced != existing:
+        state["pending_review"] = synced
+        db.save_bot_state(state)
+
+    return synced
+
+
 def send_pending_list_to_admin():
     """Sends current list of pending numbered opportunities to the admin."""
     state = db.get_bot_state()
-    pending_review = state.get("pending_review", [])
+    pending_review = _sync_pending_review(state)
     
     if not pending_review:
         send_whatsapp_text(ADMIN_WAID, "✅ No items currently pending review.")
@@ -494,8 +525,8 @@ def process_admin_decision(action, item_numbers):
             
         success_titles.append(title)
 
-    # Remove processed matches from local state queue and re-index the remaining items
-    matched_ids = {m.get("id") for m in matches if m.get("title") not in missing_db_titles}
+    # Remove processed (and stale/missing-in-DB) matches from state queue and re-index remaining items
+    matched_ids = {m.get("id") for m in matches}
     pending_review = [e for e in pending_review if e.get("id") not in matched_ids]
     
     # Re-index remaining from 1 onwards
