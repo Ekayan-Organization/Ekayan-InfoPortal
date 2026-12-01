@@ -202,9 +202,13 @@ def send_chunked_list(to_number: str, items: list, footer: str):
             org = "Unknown"
             
         deadline = format_deadline(item.get("deadline"))
+        source_link = (item.get("source_url") or item.get("link") or "").strip()
         
         line = f"*{item['number']}.* *{item['title']}*\n"
-        line += f"   🏫 {org} | 📅 {deadline}\n\n"
+        line += f"   🏫 {org} | 📅 {deadline}\n"
+        if source_link:
+            line += f"   🔗 {source_link}\n"
+        line += "\n"
         
         if len(current_chunk) + len(line) > MAX_WA_LENGTH:
             chunks.append(current_chunk)
@@ -288,7 +292,9 @@ def notify_admin_new_opportunities(new_items: list):
             "id": item.get("id"),
             "title": item.get("title"),
             "organization": item.get("organization"),
-            "deadline": item.get("deadline")
+            "deadline": item.get("deadline"),
+            "link": item.get("link"),
+            "source_url": item.get("source_url")
         })
 
     # Re-index all numbers from 1 to N
@@ -310,8 +316,12 @@ def notify_admin_new_opportunities(new_items: list):
             org = "Unknown"
             
         deadline = format_deadline(item.get("deadline"))
+        source_link = (item.get("source_url") or item.get("link") or "").strip()
         msg += f"*{item['number']}.* *{item['title']}*\n"
-        msg += f"   🏫 {org} | 📅 {deadline}\n\n"
+        msg += f"   🏫 {org} | 📅 {deadline}\n"
+        if source_link:
+            msg += f"   🔗 {source_link}\n"
+        msg += "\n"
     
     msg += "Reply:\n"
     msg += "👉 *APPROVE <number>* (e.g. `APPROVE 1`)\n"
