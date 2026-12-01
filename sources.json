@@ -7,11 +7,18 @@
       "category_hint": "scholarships"
     },
     {
-      "url": "https://www.shiksha.com/studyabroad/scholarships",
-      "label": "Shiksha Study Abroad Scholarships",
+      "url": "https://www.buddy4study.com/scholarships/maharashtra",
+      "label": "Buddy4Study Maharashtra Scholarships",
       "category_hint": "scholarships",
       "type": "category_page",
-      "link_filter_keywords": ["scholarship", "fellowship", "admission", "grant", "internship"]
+      "link_filter_keywords": ["scholarship", "maharashtra", "mahadbt", "fellowship"]
+    },
+    {
+      "url": "https://www.shiksha.com/exams",
+      "label": "Shiksha Competitive & Entrance Exams",
+      "category_hint": "admissions",
+      "type": "category_page",
+      "link_filter_keywords": ["mht-cet", "maharashtra", "cet", "exam", "admission"]
     },
     {
       "url": "https://school.careers360.com/articles/scholarships-in-india",

@@ -156,12 +156,13 @@ def push_to_supabase(opportunities: list) -> None:
 EXTRACTION_PROMPT = """
 You are an assistant helping an Indian NGO called Ekayan Foundation find opportunities for underprivileged youth.
 
-Below is the text content of a webpage. Extract ALL upcoming opportunities (admissions, scholarships, fellowships, or job openings) that are still open or have future deadlines, AND are open/relevant to Indian students or candidates.
+Below is the text content of a webpage. Extract ALL upcoming opportunities (admissions, scholarships, fellowships, or job openings) that are still open or have future deadlines, AND match Ekayan Foundation's target geography.
 
 CRITICAL RELEVANCE RULES:
-1. ONLY include opportunities that are open to Indian citizens/students or international opportunities open to applicants from India.
-2. If an opportunity is restricted to a specific country/region outside India (e.g., US only, Canada only, local Calgary residents, etc.), you MUST skip it.
-3. Only extract opportunities that are genuine admissions, scholarships, fellowships, or job openings.
+1. ADMISSIONS & SCHOLARSHIPS: ONLY include opportunities specifically for Maharashtra / Pune (or national/all-India opportunities that Maharashtra students are eligible for). You MUST SKIP state-specific admissions or scholarships restricted to other Indian states (e.g., UP only, Rajasthan only, Andhra Pradesh only, Bihar only, etc.), and SKIP expensive study-abroad programs that are not financially viable for underprivileged youth.
+2. FELLOWSHIPS & JOBS: Prioritize opportunities in Pune, Mumbai, and Maharashtra (or remote/pan-India roles open to Maharashtra candidates). Strong out-of-state national fellowships/jobs may also be included if relevant to Indian youth.
+3. NON-INDIA: Skip any opportunity restricted to a foreign country/region outside India (e.g., US only, Canada only, UK residents only).
+4. Only extract genuine admissions, scholarships, fellowships, or job openings.
 
 For each opportunity found, return a JSON array with objects using exactly this structure:
 {{
