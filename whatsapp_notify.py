@@ -22,6 +22,7 @@ load_dotenv()
 WHATSAPP_TOKEN   = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID  = os.getenv("PHONE_NUMBER_ID", "")
 ADMIN_WAID       = os.getenv("ADMIN_WAID", "")
+ADMIN_WAIDS      = [w.strip().lstrip("+") for w in ADMIN_WAID.split(",") if w.strip()]
 STUDENT_GROUP_ID = os.getenv("STUDENT_GROUP_ID", "")
 WHATSAPP_ENABLED = os.getenv("WHATSAPP_ENABLED", "false").lower() == "true"
 
@@ -238,12 +239,18 @@ def is_deadline_expired(deadline_str: str) -> bool:
 
 
 # ─── Admin Interaction Bot Logic ─────────────────────────────────────────────
+def _send_to_admins(text: str):
+    """Send a notification message to all configured admin WhatsApp numbers."""
+    for admin_id in ADMIN_WAIDS:
+        send_whatsapp_text(admin_id, text)
+
+
 def notify_admin_new_opportunities(new_items: list):
     """
     Called by scraper.py. Sends the admin a numbered list of new items to approve.
     Saves the list mapping to state.json.
     """
-    if not ADMIN_WAID:
+    if not ADMIN_WAIDS:
         print("[WA Notifier] Missing ADMIN_WAID in environment.")
         return
     if not new_items:
@@ -271,7 +278,7 @@ def notify_admin_new_opportunities(new_items: list):
     if not valid_new_items:
         print(f"[WA Notifier] All {len(new_items)} new opportunities were auto-rejected as expired.")
         if expired_count > 0:
-            send_whatsapp_text(ADMIN_WAID, f"🧹 *Ekayan Scraper Run:* Auto-rejected {expired_count} newly scraped opportunities because their deadlines were in the past.")
+            _send_to_admins(f"🧹 *Ekayan Scraper Run:* Auto-rejected {expired_count} newly scraped opportunities because their deadlines were in the past.")
         return
 
     # Add valid new items to the review queue
@@ -311,7 +318,7 @@ def notify_admin_new_opportunities(new_items: list):
     msg += "👉 *REJECT <number>* (e.g. `REJECT 2`)\n"
     msg += "👉 *LIST* (to view all pending opportunities)"
 
-    send_whatsapp_text(ADMIN_WAID, msg)
+    _send_to_admins(msg)
 
 
 def handle_incoming_whatsapp_message(payload: dict):
@@ -329,11 +336,11 @@ def handle_incoming_whatsapp_message(payload: dict):
             return
             
         message = messages[0]
-        from_number = message.get("from")
+        from_number = (message.get("from") or "").strip().lstrip("+")
         msg_type = message.get("type")
         
-        # We only care about text messages from the authorized Admin
-        if msg_type != "text" or from_number != ADMIN_WAID:
+        # We only care about text messages from authorized Admins
+        if msg_type != "text" or from_number not in ADMIN_WAIDS:
             print(f"[WA Bot] Ignored message from unauthorized number: {from_number}")
             return
             
@@ -341,19 +348,19 @@ def handle_incoming_whatsapp_message(payload: dict):
         if not text:
             return
             
-        print(f"[WA Bot] Received message from Admin: '{text}'")
+        print(f"[WA Bot] Received message from Admin ({from_number}): '{text}'")
         
         # Command Routing
         command, nums = parse_command(text)
         
         if command == "LIST":
-            send_pending_list_to_admin()
+            send_pending_list_to_admin(reply_to=from_number)
         elif command == "REJECT_EXPIRED":
-            reject_expired_items()
+            reject_expired_items(reply_to=from_number)
         elif command in ["APPROVE", "REJECT"] and nums:
-            process_admin_decision(command, nums)
+            process_admin_decision(command, nums, reply_to=from_number)
         else:
-            send_whatsapp_text(ADMIN_WAID, "❓ Unknown command.\nAvailable commands:\n• `LIST`\n• `APPROVE <numbers>` (e.g., `approve 1,2` or `approve 1 2`)\n• `REJECT <numbers>`\n• `REJECT EXPIRED`")
+            send_whatsapp_text(from_number, "❓ Unknown command.\nAvailable commands:\n• `LIST`\n• `APPROVE <numbers>` (e.g., `approve 1,2` or `approve 1 2`)\n• `REJECT <numbers>`\n• `REJECT EXPIRED`")
             
     except Exception as e:
         print(f"[WA Bot] Exception inside webhook handler: {e}")
@@ -390,26 +397,32 @@ def _sync_pending_review(state: dict) -> list:
     return synced
 
 
-def send_pending_list_to_admin():
+def _default_admin_waid() -> str:
+    return ADMIN_WAIDS[0] if ADMIN_WAIDS else ""
+
+
+def send_pending_list_to_admin(reply_to: str = None):
     """Sends current list of pending numbered opportunities to the admin."""
+    target = reply_to or _default_admin_waid()
     state = db.get_bot_state()
     pending_review = _sync_pending_review(state)
     
     if not pending_review:
-        send_whatsapp_text(ADMIN_WAID, "✅ No items currently pending review.")
+        send_whatsapp_text(target, "✅ No items currently pending review.")
         return
         
     footer = "Reply:\n• `APPROVE <number>`\n• `REJECT <number>`\n• `REJECT EXPIRED`"
-    send_chunked_list(ADMIN_WAID, pending_review, footer)
+    send_chunked_list(target, pending_review, footer)
 
 
-def reject_expired_items():
+def reject_expired_items(reply_to: str = None):
     """Finds all expired items in the pending queue, rejects them in DB, and removes them from the queue."""
+    target = reply_to or _default_admin_waid()
     state = db.get_bot_state()
     pending_review = state.get("pending_review", [])
     
     if not pending_review:
-        send_whatsapp_text(ADMIN_WAID, "✅ No items currently pending review.")
+        send_whatsapp_text(target, "✅ No items currently pending review.")
         return
         
     expired_items = []
@@ -422,7 +435,7 @@ def reject_expired_items():
             valid_items.append(item)
             
     if not expired_items:
-        send_whatsapp_text(ADMIN_WAID, "✅ No expired items found in the pending queue.")
+        send_whatsapp_text(target, "✅ No expired items found in the pending queue.")
         return
         
     # Process rejection for each expired item in Supabase
@@ -441,16 +454,17 @@ def reject_expired_items():
     for item in expired_items:
         msg += f"• {item.get('title')} ({item.get('deadline')})\n"
     msg += "\n👉 Type `LIST` to see the updated queue (numbers are re-indexed from 1)."
-    send_whatsapp_text(ADMIN_WAID, msg)
+    send_whatsapp_text(target, msg)
 
 
-def process_admin_decision(action, item_numbers):
+def process_admin_decision(action, item_numbers, reply_to: str = None):
     """Approves or rejects multiple numbered opportunities, then re-indexes the remaining ones."""
+    target = reply_to or _default_admin_waid()
     state = db.get_bot_state()
     pending_review = state.get("pending_review", [])
     
     if not pending_review:
-        send_whatsapp_text(ADMIN_WAID, "⚠ No opportunities currently in review queue.")
+        send_whatsapp_text(target, "⚠ No opportunities currently in review queue.")
         return
 
     # Find matching entries based on original numbers
@@ -465,7 +479,7 @@ def process_admin_decision(action, item_numbers):
     not_found = [num for num in item_numbers if not any(e.get("number") == num for e in pending_review)]
     
     if not matches:
-        send_whatsapp_text(ADMIN_WAID, f"⚠ None of the requested numbers {item_numbers} were found in the active queue.")
+        send_whatsapp_text(target, f"⚠ None of the requested numbers {item_numbers} were found in the active queue.")
         return
 
     # Fetch all pending items from Supabase in one request for performance
@@ -556,7 +570,7 @@ def process_admin_decision(action, item_numbers):
         summary_msg += f"❓ *Numbers Not Found in Queue:* {', '.join(map(str, not_found))}\n\n"
 
     summary_msg += "👉 Type `LIST` to see the updated queue (numbers are re-indexed from 1)."
-    send_whatsapp_text(ADMIN_WAID, summary_msg)
+    send_whatsapp_text(target, summary_msg)
 
 
 # ─── Direct Script Run ───────────────────────────────────────────────────────
@@ -569,10 +583,10 @@ if __name__ == "__main__":
         print("\n⚠ Bot is currently disabled. Set WHATSAPP_ENABLED=true in .env to run.")
     else:
         print(f"Bot enabled.")
-        print(f"Admin number: {ADMIN_WAID}")
+        print(f"Admin numbers: {ADMIN_WAIDS}")
         print(f"Group ID: {STUDENT_GROUP_ID}")
         
         # Send a test hello message
-        print("\nSending hello test message to Admin...")
-        send_whatsapp_text(ADMIN_WAID, "👋 Hello! The Ekayan Bot system is initialized and ready.")
+        print("\nSending hello test message to Admins...")
+        _send_to_admins("👋 Hello! The Ekayan Bot system is initialized and ready.")
         print("✅ Check your WhatsApp to see if you received the greeting!")
