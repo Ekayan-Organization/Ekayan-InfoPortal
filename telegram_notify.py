@@ -63,7 +63,7 @@ def format_opportunity_card(opp: dict) -> str:
     if len(desc) > 500:
         desc = desc[:497] + "..."
 
-    # Assign category emoji
+    # Assign category emoji and group banner
     emoji = "🎓"
     cat_lower = category.lower()
     if "scholarship" in cat_lower:
@@ -75,7 +75,15 @@ def format_opportunity_card(opp: dict) -> str:
     elif "job" in cat_lower or "internship" in cat_lower:
         emoji = "💼"
 
+    if any(k in cat_lower for k in ["admission", "scholarship", "exam"]):
+        group_banner = "📂 <b>ADMISSIONS &amp; SCHOLARSHIPS</b> • #Admissions_Scholarships"
+    elif any(k in cat_lower for k in ["fellowship", "job", "internship"]):
+        group_banner = "📂 <b>FELLOWSHIPS &amp; JOBS</b> • #Fellowships_Jobs"
+    else:
+        group_banner = "📂 <b>OPPORTUNITIES</b> • #Opportunities"
+
     card = (
+        f"{group_banner}\n\n"
         f"{emoji} <b>New Opportunity Alert</b>\n\n"
         f"<b>🎯 {title}</b>\n"
         f"🏢 <b>Organization:</b> {org}\n"

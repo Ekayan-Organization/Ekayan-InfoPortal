@@ -189,36 +189,71 @@ def format_deadline(deadline_str: str) -> str:
         return deadline_str
 
 
+def _get_category_group(category: str) -> str:
+    """Map an opportunity category string to a display group key."""
+    cat = (category or "").strip().lower()
+    if any(k in cat for k in ["admission", "scholarship", "exam"]):
+        return "admissions_scholarships"
+    if any(k in cat for k in ["fellowship", "job", "internship"]):
+        return "fellowships_jobs"
+    return "other"
+
+
+def _format_list_item(item: dict) -> str:
+    """Format a single opportunity item for WhatsApp LIST / alerts."""
+    org = item.get("organization") or "Unknown"
+    if len(org) > 40 or "unspecified" in org.lower() or "details on linked" in org.lower():
+        org = "Unknown"
+
+    deadline = format_deadline(item.get("deadline"))
+    source_link = (item.get("source_url") or item.get("link") or "").strip()
+
+    line = f"*{item['number']}.* *{item['title']}*\n"
+    line += f"   🏫 {org} | 📅 {deadline}\n"
+    if source_link:
+        line += f"   🔗 {source_link}\n"
+    line += "\n"
+    return line
+
+
 def send_chunked_list(to_number: str, items: list, footer: str):
-    """Splits long pending lists to avoid the 4096 character WhatsApp limit."""
+    """Groups pending items by category and splits long lists to avoid WhatsApp's 4096-char limit."""
+    groups = [
+        ("admissions_scholarships", "🎓 *ADMISSIONS & SCHOLARSHIPS*\n──────────────────\n"),
+        ("fellowships_jobs", "💼 *FELLOWSHIPS & JOBS*\n──────────────────\n"),
+        ("other", "📌 *OTHER OPPORTUNITIES*\n──────────────────\n"),
+    ]
+    grouped_items = {key: [] for key, _ in groups}
+    for item in items:
+        grouped_items[_get_category_group(item.get("category"))].append(item)
+
     header = "📋 *Pending Review Queue:*\n\n"
     MAX_WA_LENGTH = 3500
     chunks = []
     current_chunk = header
-    
-    for item in items:
-        org = item.get("organization") or "Unknown"
-        if len(org) > 40 or "unspecified" in org.lower() or "details on linked" in org.lower():
-            org = "Unknown"
-            
-        deadline = format_deadline(item.get("deadline"))
-        source_link = (item.get("source_url") or item.get("link") or "").strip()
-        
-        line = f"*{item['number']}.* *{item['title']}*\n"
-        line += f"   🏫 {org} | 📅 {deadline}\n"
-        if source_link:
-            line += f"   🔗 {source_link}\n"
-        line += "\n"
-        
-        if len(current_chunk) + len(line) > MAX_WA_LENGTH:
+
+    for key, section_header in groups:
+        section_items = grouped_items[key]
+        if not section_items:
+            continue
+
+        if len(current_chunk) + len(section_header) > MAX_WA_LENGTH:
             chunks.append(current_chunk)
-            current_chunk = "📋 *(continued)*\n\n" + line
+            current_chunk = "📋 *(continued)*\n\n" + section_header
         else:
-            current_chunk += line
-            
+            current_chunk += section_header
+
+        for item in section_items:
+            line = _format_list_item(item)
+            if len(current_chunk) + len(line) > MAX_WA_LENGTH:
+                chunks.append(current_chunk)
+                current_chunk = "📋 *(continued)*\n\n" + section_header + line
+            else:
+                current_chunk += line
+
     current_chunk += footer
     chunks.append(current_chunk)
-    
+
     for chunk in chunks:
         send_whatsapp_text(to_number, chunk)
 
@@ -290,6 +325,7 @@ def notify_admin_new_opportunities(new_items: list):
         pending_review.append({
             "number": 0,
             "id": item.get("id"),
+            "category": item.get("category"),
             "title": item.get("title"),
             "organization": item.get("organization"),
             "deadline": item.get("deadline"),
