@@ -21,7 +21,7 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install requests beautifulsoup4 lxml google-genai python-dotenv playwright
+        pip install requests beautifulsoup4 lxml google-genai python-dotenv playwright cloudscraper
         playwright install chromium --with-deps
 
     - name: Run Scraper
