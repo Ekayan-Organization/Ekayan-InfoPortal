@@ -105,9 +105,9 @@ def update_opportunity_status(opp_id: str, status: str) -> bool:
             print(f"[Supabase DB] Response: {resp.text}")
         return False
 
-def get_bot_state() -> dict:
-    """Fetch bot queue state from Supabase."""
-    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/bot_state?key=eq.state_queue&select=value"
+def get_bot_state(key: str = "state_queue") -> dict:
+    """Fetch bot queue or backup state from Supabase by key."""
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/bot_state?key=eq.{key}&select=value"
     try:
         resp = requests.get(url, headers=_get_headers(), timeout=10)
         resp.raise_for_status()
@@ -116,14 +116,14 @@ def get_bot_state() -> dict:
             return data[0].get("value", {})
         return {}
     except Exception as e:
-        print(f"[Supabase DB] Error fetching bot state: {e}")
+        print(f"[Supabase DB] Error fetching bot state ({key}): {e}")
         return {}
 
-def save_bot_state(state_dict: dict) -> bool:
-    """Save bot queue state to Supabase."""
+def save_bot_state(state_dict: dict, key: str = "state_queue") -> bool:
+    """Save bot queue or backup state to Supabase by key."""
     url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/bot_state"
     payload = {
-        "key": "state_queue",
+        "key": key,
         "value": state_dict
     }
     try:
@@ -136,10 +136,36 @@ def save_bot_state(state_dict: dict) -> bool:
         resp.raise_for_status()
         return True
     except Exception as e:
-        print(f"[Supabase DB] Error saving bot state: {e}")
+        print(f"[Supabase DB] Error saving bot state ({key}): {e}")
         if 'resp' in locals():
             print(f"[Supabase DB] Response: {resp.text}")
         return False
+
+def backup_pending_to_supabase(items: list, reason: str = "cleanup") -> str:
+    """Persist a durable snapshot of pending items to Supabase bot_state before bulk cleanup."""
+    from datetime import datetime, timezone
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    backup_key = f"pending_backup_{ts}"
+    snapshot = {
+        "created_at_utc": ts,
+        "reason": reason,
+        "count": len(items),
+        "ids": [item.get("id") for item in items if item.get("id")],
+        "items": items
+    }
+    if save_bot_state(snapshot, key=backup_key):
+        return backup_key
+    return ""
+
+def restore_pending_from_backup(backup_key: str) -> int:
+    """Restore soft-rejected items from a Supabase bot_state backup snapshot back to 'pending'."""
+    snapshot = get_bot_state(key=backup_key)
+    ids = snapshot.get("ids") or [item.get("id") for item in snapshot.get("items", []) if item.get("id")]
+    restored = 0
+    for opp_id in ids:
+        if update_opportunity_status(opp_id, "pending"):
+            restored += 1
+    return restored
 
 def get_existing_opportunities_from_supabase() -> tuple:
     """Fetch all opportunity titles and links/source_urls to prevent duplicates."""

@@ -155,6 +155,14 @@ def parse_command(text: str):
     if re.match(r'^list\b', text, re.IGNORECASE):
         return ("LIST", None)
         
+    # Match: REJECT ALL CONFIRM (must come before REJECT ALL and REJECT <nums>)
+    if re.match(r'^reject\s+all\s+confirm\b', text, re.IGNORECASE):
+        return ("REJECT_ALL_CONFIRM", None)
+
+    # Match: REJECT ALL (without CONFIRM -> prompt warning)
+    if re.match(r'^reject\s+all\b', text, re.IGNORECASE):
+        return ("REJECT_ALL_PROMPT", None)
+
     # Match: REJECT EXPIRED (any case)
     if re.match(r'^reject\s+expired\b', text, re.IGNORECASE):
         return ("REJECT_EXPIRED", None)
@@ -206,9 +214,10 @@ def _format_list_item(item: dict) -> str:
         org = "Unknown"
 
     deadline = format_deadline(item.get("deadline"))
-    source_link = (item.get("source_url") or item.get("link") or "").strip()
+    source_link = (item.get("link") or item.get("source_url") or "").strip()
+    verify_tag = " [⚠️ Verify Link]" if item.get("needs_review") else ""
 
-    line = f"*{item['number']}.* *{item['title']}*\n"
+    line = f"*{item['number']}.* *{item['title']}*{verify_tag}\n"
     line += f"   🏫 {org} | 📅 {deadline}\n"
     if source_link:
         line += f"   🔗 {source_link}\n"
@@ -330,7 +339,8 @@ def notify_admin_new_opportunities(new_items: list):
             "organization": item.get("organization"),
             "deadline": item.get("deadline"),
             "link": item.get("link"),
-            "source_url": item.get("source_url")
+            "source_url": item.get("source_url"),
+            "needs_review": bool(item.get("needs_review", False))
         })
 
     # Re-index all numbers from 1 to N
@@ -352,8 +362,9 @@ def notify_admin_new_opportunities(new_items: list):
             org = "Unknown"
             
         deadline = format_deadline(item.get("deadline"))
-        source_link = (item.get("source_url") or item.get("link") or "").strip()
-        msg += f"*{item['number']}.* *{item['title']}*\n"
+        source_link = (item.get("link") or item.get("source_url") or "").strip()
+        verify_tag = " [⚠️ Verify Link]" if item.get("needs_review") else ""
+        msg += f"*{item['number']}.* *{item['title']}*{verify_tag}\n"
         msg += f"   🏫 {org} | 📅 {deadline}\n"
         if source_link:
             msg += f"   🔗 {source_link}\n"
@@ -403,10 +414,18 @@ def handle_incoming_whatsapp_message(payload: dict):
             send_pending_list_to_admin(reply_to=from_number)
         elif command == "REJECT_EXPIRED":
             reject_expired_items(reply_to=from_number)
+        elif command == "REJECT_ALL_PROMPT":
+            pending_count = len(db.get_pending())
+            send_whatsapp_text(
+                from_number,
+                f"⚠️ *Confirm Bulk Reject:*\nThis will soft-reject all *{pending_count}* currently pending items (status='rejected'; approved/live items are untouched).\n\nReply **`REJECT ALL CONFIRM`** to proceed."
+            )
+        elif command == "REJECT_ALL_CONFIRM":
+            reject_all_items(reply_to=from_number, actor=from_number)
         elif command in ["APPROVE", "REJECT"] and nums:
             process_admin_decision(command, nums, reply_to=from_number)
         else:
-            send_whatsapp_text(from_number, "❓ Unknown command.\nAvailable commands:\n• `LIST`\n• `APPROVE <numbers>` (e.g., `approve 1,2` or `approve 1 2`)\n• `REJECT <numbers>`\n• `REJECT EXPIRED`")
+            send_whatsapp_text(from_number, "❓ Unknown command.\nAvailable commands:\n• `LIST`\n• `APPROVE <numbers>` (e.g., `approve 1,2` or `approve 1 2`)\n• `REJECT <numbers>`\n• `REJECT EXPIRED`\n• `REJECT ALL CONFIRM`")
             
     except Exception as e:
         print(f"[WA Bot] Exception inside webhook handler: {e}")
@@ -424,7 +443,10 @@ def _sync_pending_review(state: dict) -> list:
     for entry in existing:
         opp_id = entry.get("id")
         if opp_id in pending_db_map and opp_id not in seen_ids:
-            synced.append(pending_db_map[opp_id])
+            merged = pending_db_map[opp_id].copy()
+            if entry.get("needs_review"):
+                merged["needs_review"] = True
+            synced.append(merged)
             seen_ids.add(opp_id)
 
     for opp in pending_db:
@@ -445,6 +467,42 @@ def _sync_pending_review(state: dict) -> list:
 
 def _default_admin_waid() -> str:
     return ADMIN_WAIDS[0] if ADMIN_WAIDS else ""
+
+
+def reject_all_items(reply_to: str = None, actor: str = "admin"):
+    """Backs up all pending items to Supabase bot_state and soft-rejects (status='rejected') only pending rows."""
+    target = reply_to or _default_admin_waid()
+    pending_db = db.get_pending()
+    if not pending_db:
+        state = db.get_bot_state()
+        state["pending_review"] = []
+        db.save_bot_state(state)
+        send_whatsapp_text(target, "✅ No pending items to reject.")
+        return
+
+    backup_key = db.backup_pending_to_supabase(pending_db, reason=f"reject_all_confirm_by_{actor}")
+    rejected_count = 0
+    for item in pending_db:
+        opp_id = item.get("id")
+        if opp_id and db.update_opportunity_status(opp_id, "rejected"):
+            rejected_count += 1
+
+    state = db.get_bot_state()
+    state["pending_review"] = []
+    state["last_bulk_cleanup"] = {
+        "action": "REJECT_ALL_CONFIRM",
+        "actor": actor,
+        "count": rejected_count,
+        "backup_key": backup_key
+    }
+    db.save_bot_state(state)
+    print(f"[WA Bot] REJECT ALL CONFIRM by {actor}: soft-rejected {rejected_count} pending items (backup={backup_key})")
+
+    backup_note = f"\n💾 Backup key: `{backup_key}`" if backup_key else ""
+    send_whatsapp_text(
+        target,
+        f"🗑️ *Soft-rejected {rejected_count} pending items* (approved/live items untouched).{backup_note}\n\n👉 Send `LIST` or run the scraper to fetch fresh opportunities."
+    )
 
 
 def send_pending_list_to_admin(reply_to: str = None):

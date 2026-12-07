@@ -18,13 +18,18 @@ Requirements:
 
 import json
 import os
+import re
+import time
+import argparse
+from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass
 import uuid
-from datetime import datetime
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
@@ -57,7 +62,190 @@ import db
 
 SOURCES_FILE = "sources.json"
 PENDING_FILE = "pending.json"
-TODAY = datetime.today().strftime("%Y-%m-%d")
+DRY_RUN_REPORT_FILE = "dry_run_report.json"
+
+def get_today_ist() -> date:
+    """Return current date in Asia/Kolkata timezone."""
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+TODAY_DATE = get_today_ist()
+TODAY = TODAY_DATE.strftime("%Y-%m-%d")
+
+_DOMAIN_LAST_REQUEST = {}
+
+def _wait_for_domain(url: str, min_interval_sec: float = 1.5) -> None:
+    """Apply per-domain rate limiting before issuing an HTTP request."""
+    if not url or min_interval_sec <= 0:
+        return
+    try:
+        domain = urlparse(url).netloc.lower()
+    except Exception:
+        domain = ""
+    if not domain:
+        return
+    now = time.monotonic()
+    last = _DOMAIN_LAST_REQUEST.get(domain)
+    if last is not None:
+        elapsed = now - last
+        if elapsed < min_interval_sec:
+            time.sleep(min_interval_sec - elapsed)
+    _DOMAIN_LAST_REQUEST[domain] = time.monotonic()
+
+
+_TRACKING_PARAMS = {"fbclid", "gclid", "ref", "source", "mc_cid", "mc_eid"}
+
+def canonicalize_url(url: str) -> str:
+    """Normalize URL for deduplication by stripping tracking params, fragments, and trailing slashes."""
+    if not url:
+        return ""
+    raw = str(url).strip()
+    try:
+        parsed = urlparse(raw)
+        if not parsed.scheme or not parsed.netloc:
+            return raw.lower().rstrip("/")
+        filtered_qs = [
+            (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+        ]
+        clean_path = parsed.path.rstrip("/") or "/"
+        return urlunparse((
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            clean_path,
+            "",
+            urlencode(filtered_qs),
+            ""
+        ))
+    except Exception:
+        return raw.lower().rstrip("/")
+
+
+_SIDEBAR_PATTERN = re.compile(
+    r"(sidebar|related|recommended|trending|widget|advert|promo|banner|comments|footer|newsletter)",
+    re.IGNORECASE
+)
+_MONTH_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12
+}
+_TRUSTED_APP_DOMAINS = {
+    "forms.gle", "docs.google.com", "buddy4study.com", "www.buddy4study.com",
+    "mahadbt.maharashtra.gov.in", "aglasem.com", "www.aglasem.com",
+    "careers360.com", "school.careers360.com", "devnetjobsindia.org",
+    "www.devnetjobsindia.org", "internshala.com", "www.internshala.com"
+}
+_STOPWORDS = {"with", "from", "that", "this", "for", "and", "the", "india", "indian", "scholarship", "admission", "admissions", "program", "scheme"}
+
+
+def _html_to_clean_text(html_content: str, base_url: str, content_selector: str = None) -> str:
+    """Extract clean main-content text from HTML, stripping sidebars/ads with body fallback."""
+    if not html_content:
+        return ""
+    soup = BeautifulSoup(html_content, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
+        tag.decompose()
+    for el in list(soup.find_all(True)):
+        if getattr(el, "attrs", None) is None:
+            continue
+        classes = " ".join(el.get("class") or [])
+        el_id = str(el.get("id") or "")
+        if _SIDEBAR_PATTERN.search(classes) or _SIDEBAR_PATTERN.search(el_id):
+            el.decompose()
+
+    def _extract_from(node) -> str:
+        node_copy = BeautifulSoup(str(node), "html.parser")
+        for a in node_copy.find_all("a", href=True):
+            href = a["href"].strip()
+            if href and not href.startswith("#") and "javascript:" not in href.lower():
+                a.replace_with(f"{a.get_text()} (Link: {urljoin(base_url, href)})")
+        return node_copy.get_text(separator="\n", strip=True)
+
+    candidates = []
+    if content_selector:
+        sel = soup.select_one(content_selector)
+        if sel:
+            candidates.append(sel)
+    for tag_name in ("article", "main"):
+        found = soup.find(tag_name)
+        if found:
+            candidates.append(found)
+
+    for cand in candidates:
+        cand_text = _extract_from(cand)
+        if len(cand_text) >= 400:
+            return cand_text[:15000]
+
+    body_node = soup.body or soup
+    return _extract_from(body_node)[:15000]
+
+
+def _is_trusted_app_domain(netloc: str) -> bool:
+    host = (netloc or "").lower().split(":")[0]
+    if host in _TRUSTED_APP_DOMAINS:
+        return True
+    return host.endswith((".gov.in", ".ac.in", ".edu.in", ".nic.in"))
+
+
+def filter_valid_opportunity(item: dict, scan_url: str, today_date: date = None, multi_item: bool = False) -> tuple:
+    """
+    Validate an extracted opportunity deterministically.
+    Returns (is_valid: bool, reason: str, needs_review: bool).
+    """
+    today_d = today_date or get_today_ist()
+    title = str(item.get("title") or "").strip()
+    desc = str(item.get("description") or "").strip()
+    link = str(item.get("link") or "").strip()
+    raw_deadline = item.get("deadline")
+
+    # 1. Explicit deadline check
+    if raw_deadline and str(raw_deadline).strip().lower() not in ("", "null", "none"):
+        m = re.search(r"\d{4}-\d{2}-\d{2}", str(raw_deadline))
+        if m:
+            try:
+                dl_date = datetime.strptime(m.group(0), "%Y-%m-%d").date()
+                if dl_date < today_d:
+                    return (False, "deadline_past", False)
+            except ValueError:
+                pass
+
+    # 2. Stale-year guard when deadline is missing/rolling
+    has_deadline = bool(raw_deadline and str(raw_deadline).strip().lower() not in ("", "null", "none"))
+    if not has_deadline:
+        title_and_url = f"{title} {link}"
+        for yr_str in re.findall(r"\b(20\d{2})\b", title_and_url):
+            yr = int(yr_str)
+            if 2020 <= yr < today_d.year:
+                return (False, f"stale_year_{yr}", False)
+
+        # Check closed month+year mentions in title/description (e.g. "April 2026" when today is Dec 2026)
+        combined = f"{title} {desc}".lower()
+        future_year_present = any(int(y) > today_d.year for y in re.findall(r"\b(20\d{2})\b", combined))
+        if not future_year_present:
+            month_matches = re.findall(
+                r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d{2})\b",
+                combined
+            )
+            if month_matches:
+                parsed_ym = [(_MONTH_MAP[m], int(y)) for m, y in month_matches if m in _MONTH_MAP]
+                if parsed_ym and all((y, m) < (today_d.year, today_d.month) for m, y in parsed_ym):
+                    return (False, "closed_month_cycle", False)
+
+    # 3. Confidence-tier link consistency check (single-article pages only)
+    needs_review = False
+    if not multi_item and link.startswith("http") and canonicalize_url(link) != canonicalize_url(scan_url):
+        try:
+            link_host = urlparse(link).netloc
+        except Exception:
+            link_host = ""
+        if not _is_trusted_app_domain(link_host):
+            slug_tokens = {t for t in re.findall(r"[a-z0-9]{4,}", urlparse(scan_url).path.lower()) if t not in _STOPWORDS}
+            title_tokens = {t for t in re.findall(r"[a-z0-9]{4,}", title.lower()) if t not in _STOPWORDS}
+            if slug_tokens and title_tokens and not (slug_tokens & title_tokens):
+                needs_review = True
+
+    return (True, "verify_link_mismatch" if needs_review else "ok", needs_review)
 
 from difflib import SequenceMatcher
 
@@ -162,7 +350,8 @@ CRITICAL RELEVANCE RULES:
 1. ADMISSIONS & SCHOLARSHIPS: ONLY include opportunities specifically for Maharashtra / Pune (or national/all-India opportunities that Maharashtra students are eligible for). You MUST SKIP state-specific admissions or scholarships restricted to other Indian states (e.g., UP only, Rajasthan only, Andhra Pradesh only, Bihar only, etc.), and SKIP expensive study-abroad programs that are not financially viable for underprivileged youth.
 2. FELLOWSHIPS & JOBS: Prioritize opportunities in Pune, Mumbai, and Maharashtra (or remote/pan-India roles open to Maharashtra candidates). Strong out-of-state national fellowships/jobs may also be included if relevant to Indian youth.
 3. NON-INDIA: Skip any opportunity restricted to a foreign country/region outside India (e.g., US only, Canada only, UK residents only).
-4. Only extract genuine admissions, scholarships, fellowships, or job openings.
+4. FRESHNESS: SKIP any opportunity from past years (2023, 2024, 2025, or earlier 2026 cycles whose application window has already closed), even if no exact deadline date is printed. Only extract active/upcoming 2026-2027 opportunities.
+5. MAIN CONTENT ONLY: Ignore sidebar ads, "Related Articles", or sponsored banners. Extract only genuine admissions, scholarships, fellowships, or job openings from the main page content, and ensure "link" matches that opportunity itself.
 
 For each opportunity found, return a JSON array with objects using exactly this structure:
 {{
@@ -234,13 +423,11 @@ def extract_deadline_from_detail_page(page_text: str) -> str:
     return ""
 
 
-def fetch_page_content(url: str, return_html: bool = False) -> str:
-    """Fetch a webpage and return its content (HTML or plain text).
-    If plain HTTP request fails or returns minimal content (<300 chars),
-    automatically fall back to Playwright headless Chromium for JS rendering.
-    """
+def fetch_page_content(url: str, return_html: bool = False, content_selector: str = None, rate_limit_sec: float = 1.5) -> str:
+    """Fetch a webpage and return its content (HTML or clean main-content text)."""
     html_content = ""
     text_content = ""
+    _wait_for_domain(url, min_interval_sec=rate_limit_sec)
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -259,21 +446,12 @@ def fetch_page_content(url: str, return_html: bool = False) -> str:
         resp = requests.get(url, headers=headers, timeout=15)
         resp.raise_for_status()
         html_content = resp.text
-        
+
         if not return_html:
-            soup = BeautifulSoup(html_content, "html.parser")
-            for tag in soup(["script", "style", "nav", "footer", "header"]):
-                tag.decompose()
-            from urllib.parse import urljoin
-            for a in soup.find_all("a", href=True):
-                href = a["href"].strip()
-                if href and not href.startswith("#") and "javascript:" not in href.lower():
-                    a.replace_with(f"{a.get_text()} (Link: {urljoin(url, href)})")
-            text_content = soup.get_text(separator="\n", strip=True)
+            text_content = _html_to_clean_text(html_content, url, content_selector=content_selector)
     except Exception as e:
         print(f"  ℹ HTTP fetch note ({url}): {e}")
 
-    # If HTTP text is sufficient (>= 300 chars), return it/HTML directly
     if return_html and html_content and len(html_content) >= 500:
         return html_content
     elif not return_html and len(text_content) >= 300:
@@ -283,6 +461,7 @@ def fetch_page_content(url: str, return_html: bool = False) -> str:
     try:
         import cloudscraper
         print(f"   🛡️ Standard HTTP fetch blocked/empty ({url}). Falling back to Cloudscraper...")
+        _wait_for_domain(url, min_interval_sec=max(rate_limit_sec, 2.0))
         scraper = cloudscraper.create_scraper(
             browser={
                 'browser': 'chrome',
@@ -295,15 +474,7 @@ def fetch_page_content(url: str, return_html: bool = False) -> str:
             html_content = resp.text
             if return_html:
                 return html_content
-            soup = BeautifulSoup(html_content, "html.parser")
-            for tag in soup(["script", "style", "nav", "footer", "header"]):
-                tag.decompose()
-            from urllib.parse import urljoin
-            for a in soup.find_all("a", href=True):
-                href = a["href"].strip()
-                if href and not href.startswith("#") and "javascript:" not in href.lower():
-                    a.replace_with(f"{a.get_text()} (Link: {urljoin(url, href)})")
-            cs_text = soup.get_text(separator="\n", strip=True)
+            cs_text = _html_to_clean_text(html_content, url, content_selector=content_selector)
             if len(cs_text) >= 300:
                 return cs_text[:15000]
     except Exception as cs_err:
@@ -312,9 +483,9 @@ def fetch_page_content(url: str, return_html: bool = False) -> str:
     return html_content if return_html else (text_content[:15000] if text_content else "")
 
 
-def fetch_page_text(url: str) -> str:
+def fetch_page_text(url: str, content_selector: str = None, rate_limit_sec: float = 1.5) -> str:
     """Fetch plain text content of a page."""
-    return fetch_page_content(url, return_html=False)
+    return fetch_page_content(url, return_html=False, content_selector=content_selector, rate_limit_sec=rate_limit_sec)
 
 
 def fetch_page_html(url: str) -> str:
@@ -497,10 +668,10 @@ def discover_urls_from_category_page(category_url: str, max_urls: int = 5, filte
         return []
 
 
-def main():
+def main(dry_run: bool = False):
     print("=" * 50)
-    print("  Ekayan Info Portal — AI Scraper")
-    print(f"  Running on: {TODAY}")
+    print(f"  Ekayan Info Portal — AI Scraper {'(DRY RUN)' if dry_run else ''}")
+    print(f"  Running on: {TODAY} (Asia/Kolkata)")
     print("=" * 50)
 
     # Validate API Key
@@ -519,29 +690,32 @@ def main():
         print("\n⚠ No sources found in sources.json. Add URLs and re-run.\n")
         return
     
-    # Load existing pending items (to avoid duplicates)
+    # Load existing pending items (to avoid duplicates) using canonical URLs
     existing_pending = db.get_pending() if USE_SUPABASE else []
     existing_titles = {item.get("title", "").lower().strip() for item in existing_pending if item.get("title")}
     existing_links = set()
     for item in existing_pending:
         if item.get("link"):
-            existing_links.add(str(item.get("link")).lower().strip())
-        if item.get("source_url"):
-            existing_links.add(str(item.get("source_url")).lower().strip())
+            existing_links.add(canonicalize_url(item.get("link")))
     
     # Also fetch existing titles and links from Supabase to prevent double scraping
     if USE_SUPABASE:
         db_titles, db_links = db.get_existing_opportunities_from_supabase()
         existing_titles.update(db_titles)
-        existing_links.update(db_links)
+        for u in db_links:
+            existing_links.add(canonicalize_url(u))
     
     new_items = []
+    rejection_counts = {}
+    dry_run_details = []
     
     run_stats = {
         "date": TODAY,
+        "dry_run": dry_run,
         "total_discovered_urls": 0,
         "total_scanned_urls": 0,
         "total_new_opportunities": 0,
+        "rejection_counts": rejection_counts,
         "sources": {},
         "errors": []
     }
@@ -550,11 +724,16 @@ def main():
         url = source.get("url", "")
         label = source.get("label", url)
         category_hint = source.get("category_hint", "")
+        multi_item = bool(source.get("multi_item", False))
+        max_urls = int(source.get("max_urls", 5))
+        rate_limit_sec = float(source.get("rate_limit_sec", 1.5))
+        content_selector = source.get("content_selector")
         
         run_stats["sources"][label] = {
             "discovered": 0,
             "scanned": 0,
             "found": 0,
+            "rejected": 0,
             "errors": []
         }
         
@@ -566,11 +745,11 @@ def main():
                 print(f"\n🌐 Reading Category Page: {label}")
                 print(f"   Category URL: {url}")
                 filter_kws = source.get("link_filter_keywords", [])
-                urls_to_scan = discover_urls_from_category_page(url, max_urls=5, filter_keywords=filter_kws)
+                urls_to_scan = discover_urls_from_category_page(url, max_urls=max_urls, filter_keywords=filter_kws)
             elif url.endswith(".xml") or "sitemap" in url or source_type == "sitemap":
                 print(f"\n🌐 Reading Sitemap: {label}")
                 print(f"   Sitemap URL: {url}")
-                urls_to_scan = discover_sitemap_urls(url, max_urls=5)
+                urls_to_scan = discover_sitemap_urls(url, max_urls=max_urls)
             else:
                 urls_to_scan = [url]
         except Exception as e:
@@ -592,20 +771,20 @@ def main():
             run_stats["sources"][label]["scanned"] += 1
                  
             try:
-                page_text = fetch_page_text(scan_url)
+                page_text = fetch_page_text(scan_url, content_selector=content_selector, rate_limit_sec=rate_limit_sec)
                 if not page_text:
                     run_stats["sources"][label]["errors"].append(f"Empty content from {scan_url}")
+                    dry_run_details.append({"source": label, "url": scan_url, "clean_text_len": 0, "extracted": 0})
                     continue
                 
                 found = extract_opportunities(page_text, scan_url, category_hint)
                 
-                # Deduplicate by title and links
+                # Filter, enrich, and deduplicate
                 source_new_count = 0
                 for item in found:
                     is_duplicate = False
                     item_title = item.get("title", "")
-                    item_link = str(item.get("link") or "").lower().strip()
-                    item_source = str(item.get("source_url") or "").lower().strip()
+                    item_link_canon = canonicalize_url(item.get("link") or "")
                     
                     # 1. Check title similarity
                     for existing in existing_titles:
@@ -613,46 +792,90 @@ def main():
                             is_duplicate = True
                             break
                             
-                    # 2. Check link similarity
-                    if not is_duplicate:
-                        if (item_link and item_link in existing_links) or (item_source and item_source in existing_links):
-                            is_duplicate = True
+                    # 2. Check canonical link similarity (never block multi-item pages via scan_url)
+                    if not is_duplicate and item_link_canon and item_link_canon in existing_links:
+                        is_duplicate = True
                             
-                    if not is_duplicate:
-                        link = item.get("link")
-                        if link and link.startswith("http") and link != scan_url:
-                            if not item.get("deadline") or str(item.get("deadline")).strip().lower() in ["", "null", "none"]:
-                                print(f"      🔍 Detail scanning for deadline: {link}")
-                                detail_text = fetch_page_text(link)
-                                if detail_text and len(detail_text) > 150:
-                                    deadline = extract_deadline_from_detail_page(detail_text)
-                                    if deadline:
-                                        item["deadline"] = deadline
-                                        print(f"         📅 Extracted deadline: {deadline}")
-                                    else:
-                                        print(f"         ℹ No deadline found on detail page.")
-                                        
-                        new_items.append(item)
-                        existing_titles.add(item_title.lower().strip())
-                        if item.get("link"):
-                            existing_links.add(str(item.get("link")).lower().strip())
-                        if item.get("source_url"):
-                            existing_links.add(str(item.get("source_url")).lower().strip())
-                        source_new_count += 1
-                        print(f"      ✅ Found: {item.get('title')} (Deadline: {item.get('deadline')})")
-                    else:
-                        print(f"      ⏭ Skipped (duplicate): {item.get('title')}")
+                    if is_duplicate:
+                        print(f"      ⏭ Skipped (duplicate): {item_title}")
+                        continue
+
+                    # Pre-enrichment deterministic check
+                    ok, reason, needs_review = filter_valid_opportunity(item, scan_url, today_date=TODAY_DATE, multi_item=multi_item)
+                    if not ok:
+                        rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
+                        run_stats["sources"][label]["rejected"] += 1
+                        print(f"      🚫 Rejected ({reason}): {item_title}")
+                        continue
+
+                    link = item.get("link")
+                    if link and link.startswith("http") and canonicalize_url(link) != canonicalize_url(scan_url):
+                        if not item.get("deadline") or str(item.get("deadline")).strip().lower() in ["", "null", "none"]:
+                            print(f"      🔍 Detail scanning for deadline: {link}")
+                            detail_text = fetch_page_text(link, rate_limit_sec=rate_limit_sec)
+                            if detail_text and len(detail_text) > 150:
+                                deadline = extract_deadline_from_detail_page(detail_text)
+                                if deadline:
+                                    item["deadline"] = deadline
+                                    print(f"         📅 Extracted deadline: {deadline}")
+                                else:
+                                    print(f"         ℹ No deadline found on detail page.")
+
+                    # Post-enrichment deterministic check (catches past deadlines found on detail page)
+                    ok_post, reason_post, needs_review_post = filter_valid_opportunity(
+                        item, scan_url, today_date=TODAY_DATE, multi_item=multi_item
+                    )
+                    if not ok_post:
+                        rejection_counts[reason_post] = rejection_counts.get(reason_post, 0) + 1
+                        run_stats["sources"][label]["rejected"] += 1
+                        print(f"      🚫 Rejected post-enrichment ({reason_post}): {item_title}")
+                        continue
+
+                    if needs_review_post:
+                        item["needs_review"] = True
+                        item["review_reason"] = reason_post
+
+                    new_items.append(item)
+                    existing_titles.add(item_title.lower().strip())
+                    if item_link_canon:
+                        existing_links.add(item_link_canon)
+                    source_new_count += 1
+                    flag_note = " [⚠️ Verify Link]" if needs_review_post else ""
+                    print(f"      ✅ Found: {item_title} (Deadline: {item.get('deadline')}){flag_note}")
                 
                 run_stats["sources"][label]["found"] += source_new_count
                 run_stats["total_new_opportunities"] += source_new_count
+                dry_run_details.append({
+                    "source": label,
+                    "url": scan_url,
+                    "clean_text_len": len(page_text),
+                    "extracted": len(found),
+                    "accepted": source_new_count
+                })
             except Exception as scan_err:
                 print(f"  ⚠ Scan error on {scan_url}: {scan_err}")
                 run_stats["errors"].append(f"Scan error ({scan_url}): {scan_err}")
                 run_stats["sources"][label]["errors"].append(str(scan_err))
-    
+
+    if dry_run:
+        report = {
+            "stats": run_stats,
+            "pages": dry_run_details,
+            "accepted_items": new_items
+        }
+        save_json(DRY_RUN_REPORT_FILE, report)
+        print(f"\n🧪 DRY RUN COMPLETE — 0 DB writes, 0 notifications sent. Report saved to {DRY_RUN_REPORT_FILE}")
+        print(f"   Rejection summary: {rejection_counts}")
+        return
+
     if new_items:
         if USE_SUPABASE:
-            db.save_pending(new_items)
+            # Strip internal-only review flags before Supabase insert to match opportunities schema
+            db_payload = [
+                {k: v for k, v in opp.items() if k not in ("needs_review", "review_reason")}
+                for opp in new_items
+            ]
+            db.save_pending(db_payload)
             print(f"\n🎉 Done! {len(new_items)} new opportunity/ies synced to Supabase")
             
             # Trigger WhatsApp notification to the Admin
@@ -669,6 +892,9 @@ def main():
             print(f"\n🎉 Dry Run Done! {len(new_items)} new opportunity/ies saved to local {PENDING_FILE}")
     else:
         print("\n✅ No new opportunities found this run.")
+
+    if rejection_counts:
+        print(f"📊 Deterministic filter rejections: {rejection_counts}")
         
     # Dispatch Telegram report to Admin
     try:
@@ -682,4 +908,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Ekayan Info Portal AI Scraper")
+    parser.add_argument("--dry-run", action="store_true", help="Run extraction without DB writes or notifications")
+    args = parser.parse_args()
+    env_dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+    main(dry_run=(args.dry_run or env_dry_run))

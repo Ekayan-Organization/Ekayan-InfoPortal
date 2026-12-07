@@ -5,6 +5,15 @@ on:
     # Runs daily at 00:00 UTC (5:30 AM IST)
     - cron: '0 0 * * *'
   workflow_dispatch: # Allows manual trigger from the GitHub Actions tab
+    inputs:
+      dry_run:
+        description: 'Run in dry-run mode (no DB writes or notifications)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 jobs:
   scrape:
@@ -37,4 +46,13 @@ jobs:
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+        DRY_RUN: ${{ inputs.dry_run || 'false' }}
       run: python scraper.py
+
+    - name: Upload Dry Run Report Artifact
+      if: ${{ inputs.dry_run == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: dry-run-report
+        path: dry_run_report.json
+        if-no-files-found: warn

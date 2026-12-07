@@ -4,23 +4,33 @@
     {
       "url": "https://www.buddy4study.com/article/post-sitemap.xml",
       "label": "Buddy4Study Latest Articles (Auto-discovery)",
-      "category_hint": "scholarships"
+      "category_hint": "scholarships",
+      "multi_item": false,
+      "max_urls": 5,
+      "rate_limit_sec": 1.5
     },
     {
       "url": "https://www.buddy4study.com/article/maharashtra-scholarship",
       "label": "Buddy4Study Maharashtra Scholarships",
-      "category_hint": "scholarships"
+      "category_hint": "scholarships",
+      "multi_item": true,
+      "rate_limit_sec": 1.5
     },
     {
       "url": "https://www.buddy4study.com/article/mahadbt-scholarship",
       "label": "Buddy4Study MahaDBT Scholarships",
-      "category_hint": "scholarships"
+      "category_hint": "scholarships",
+      "multi_item": true,
+      "rate_limit_sec": 1.5
     },
     {
       "url": "https://school.careers360.com/articles/scholarships-in-india",
       "label": "Careers360 Scholarships in India",
       "category_hint": "scholarships",
       "type": "category_page",
+      "multi_item": false,
+      "max_urls": 5,
+      "rate_limit_sec": 1.5,
       "link_filter_keywords": ["scholarships-in-india", "scholarships", "fellowship", "scholarship", "admission"]
     },
     {
@@ -28,7 +38,17 @@
       "label": "AglaSem Entrance Exams",
       "category_hint": "admissions",
       "type": "category_page",
+      "multi_item": false,
+      "max_urls": 5,
+      "rate_limit_sec": 1.5,
       "link_filter_keywords": ["/exams/"]
+    },
+    {
+      "url": "https://www.devnetjobsindia.org/",
+      "label": "DevNetJobsIndia (Development & NGO Jobs)",
+      "category_hint": "jobs",
+      "multi_item": true,
+      "rate_limit_sec": 2.0
     }
   ]
 }
