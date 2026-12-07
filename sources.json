@@ -49,6 +49,13 @@
       "category_hint": "jobs",
       "multi_item": true,
       "rate_limit_sec": 2.0
+    },
+    {
+      "url": "https://hasjob.co/feed",
+      "label": "Hasjob Tech & IT Jobs Feed",
+      "category_hint": "jobs",
+      "multi_item": true,
+      "rate_limit_sec": 2.0
     }
   ]
 }

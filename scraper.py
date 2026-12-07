@@ -708,6 +708,7 @@ def main(dry_run: bool = False):
     new_items = []
     rejection_counts = {}
     dry_run_details = []
+    per_source_summary = {}
     
     run_stats = {
         "date": TODAY,
@@ -735,6 +736,15 @@ def main(dry_run: bool = False):
             "found": 0,
             "rejected": 0,
             "errors": []
+        }
+        per_source_summary[label] = {
+            "clean_text_lengths": [],
+            "extracted_count": 0,
+            "hard_reject_count": 0,
+            "rejection_reasons": {},
+            "flagged_count": 0,
+            "accepted_count": 0,
+            "sample_items": []
         }
         
         # Check if this is a category page, a sitemap, or a direct URL
@@ -774,10 +784,13 @@ def main(dry_run: bool = False):
                 page_text = fetch_page_text(scan_url, content_selector=content_selector, rate_limit_sec=rate_limit_sec)
                 if not page_text:
                     run_stats["sources"][label]["errors"].append(f"Empty content from {scan_url}")
+                    per_source_summary[label]["clean_text_lengths"].append(0)
                     dry_run_details.append({"source": label, "url": scan_url, "clean_text_len": 0, "extracted": 0})
                     continue
                 
+                per_source_summary[label]["clean_text_lengths"].append(len(page_text))
                 found = extract_opportunities(page_text, scan_url, category_hint)
+                per_source_summary[label]["extracted_count"] += len(found)
                 
                 # Filter, enrich, and deduplicate
                 source_new_count = 0
@@ -805,6 +818,9 @@ def main(dry_run: bool = False):
                     if not ok:
                         rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
                         run_stats["sources"][label]["rejected"] += 1
+                        per_source_summary[label]["hard_reject_count"] += 1
+                        src_reasons = per_source_summary[label]["rejection_reasons"]
+                        src_reasons[reason] = src_reasons.get(reason, 0) + 1
                         print(f"      🚫 Rejected ({reason}): {item_title}")
                         continue
 
@@ -828,18 +844,31 @@ def main(dry_run: bool = False):
                     if not ok_post:
                         rejection_counts[reason_post] = rejection_counts.get(reason_post, 0) + 1
                         run_stats["sources"][label]["rejected"] += 1
+                        per_source_summary[label]["hard_reject_count"] += 1
+                        src_reasons = per_source_summary[label]["rejection_reasons"]
+                        src_reasons[reason_post] = src_reasons.get(reason_post, 0) + 1
                         print(f"      🚫 Rejected post-enrichment ({reason_post}): {item_title}")
                         continue
 
                     if needs_review_post:
                         item["needs_review"] = True
                         item["review_reason"] = reason_post
+                        per_source_summary[label]["flagged_count"] += 1
 
                     new_items.append(item)
                     existing_titles.add(item_title.lower().strip())
                     if item_link_canon:
                         existing_links.add(item_link_canon)
                     source_new_count += 1
+                    per_source_summary[label]["accepted_count"] += 1
+                    if len(per_source_summary[label]["sample_items"]) < 3:
+                        per_source_summary[label]["sample_items"].append({
+                            "title": item_title,
+                            "category": item.get("category"),
+                            "deadline": item.get("deadline"),
+                            "link": item.get("link"),
+                            "needs_review": bool(needs_review_post)
+                        })
                     flag_note = " [⚠️ Verify Link]" if needs_review_post else ""
                     print(f"      ✅ Found: {item_title} (Deadline: {item.get('deadline')}){flag_note}")
                 
@@ -860,11 +889,12 @@ def main(dry_run: bool = False):
     if dry_run:
         report = {
             "stats": run_stats,
+            "per_source_summary": per_source_summary,
             "pages": dry_run_details,
             "accepted_items": new_items
         }
         save_json(DRY_RUN_REPORT_FILE, report)
-        print(f"\n🧪 DRY RUN COMPLETE — 0 DB writes, 0 notifications sent. Report saved to {DRY_RUN_REPORT_FILE}")
+        print(f"\n🧪 DRY RUN COMPLETE — 0 DB writes, 0 bot_state writes, 0 notifications sent. Report saved to {DRY_RUN_REPORT_FILE}")
         print(f"   Rejection summary: {rejection_counts}")
         return
 

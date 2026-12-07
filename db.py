@@ -157,14 +157,26 @@ def backup_pending_to_supabase(items: list, reason: str = "cleanup") -> str:
         return backup_key
     return ""
 
-def restore_pending_from_backup(backup_key: str) -> int:
+def restore_pending_from_backup(backup_key: str, actor: str = "cli_admin") -> int:
     """Restore soft-rejected items from a Supabase bot_state backup snapshot back to 'pending'."""
+    actor_clean = (actor or "").strip()
+    if not actor_clean:
+        raise ValueError("actor is required to restore pending items from backup.")
     snapshot = get_bot_state(key=backup_key)
     ids = snapshot.get("ids") or [item.get("id") for item in snapshot.get("items", []) if item.get("id")]
     restored = 0
     for opp_id in ids:
         if update_opportunity_status(opp_id, "pending"):
             restored += 1
+    state = get_bot_state(key="state_queue")
+    state["last_restore"] = {
+        "actor": actor_clean,
+        "backup_key": backup_key,
+        "restored_count": restored,
+        "total_in_backup": len(ids)
+    }
+    save_bot_state(state, key="state_queue")
+    print(f"[Supabase DB] Restore by {actor_clean} from {backup_key}: {restored}/{len(ids)} items restored to pending")
     return restored
 
 def get_existing_opportunities_from_supabase() -> tuple:

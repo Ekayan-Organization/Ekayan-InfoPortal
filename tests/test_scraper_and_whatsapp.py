@@ -18,6 +18,12 @@ class TestScraperDeterministicFilters(unittest.TestCase):
     def setUp(self):
         self.today = date(2026, 12, 7)
 
+    def test_allows_deadline_equal_to_today(self):
+        item = {"title": "Closing Today Fellowship", "deadline": "2026-12-07", "link": "https://example.org/today"}
+        ok, reason, _ = scraper.filter_valid_opportunity(item, "https://example.org/today", today_date=self.today)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
     def test_rejects_past_deadline(self):
         item = {"title": "Some Scholarship", "deadline": "2026-04-30", "link": "https://example.org/a"}
         ok, reason, _ = scraper.filter_valid_opportunity(item, "https://example.org/a", today_date=self.today)
@@ -157,10 +163,52 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
             backup_key = store["state_queue"]["last_bulk_cleanup"]["backup_key"]
             self.assertTrue(backup_key.startswith("pending_backup_"))
 
-            restored = db.restore_pending_from_backup(backup_key)
+            restored = db.restore_pending_from_backup(backup_key, actor="test_admin")
             self.assertEqual(restored, 2)
             self.assertEqual(statuses["ai-1"], "pending")
             self.assertEqual(statuses["ai-2"], "pending")
+            self.assertEqual(store["state_queue"]["last_restore"]["actor"], "test_admin")
+
+    def test_restore_requires_actor(self):
+        with self.assertRaises(ValueError):
+            db.restore_pending_from_backup("pending_backup_x", actor="  ")
+
+    def test_dry_run_zero_side_effects_and_no_double_counting(self):
+        import json, tempfile
+        fake_sources = {
+            "sources": [{"url": "https://example.org/list", "label": "Mock Source", "category_hint": "jobs", "multi_item": True}]
+        }
+        fake_extracted = [
+            {"id": "ai-old", "title": "Old 2024 Job", "category": "jobs", "deadline": None, "link": "https://example.org/old", "source_url": "https://example.org/list"},
+            {"id": "ai-new", "title": "Pune Python Dev 2027", "category": "jobs", "deadline": "2027-01-20", "link": "https://example.org/new", "source_url": "https://example.org/list"}
+        ]
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+            report_path = tmp.name
+        try:
+            with patch.object(scraper, "DRY_RUN_REPORT_FILE", report_path), \
+                 patch.object(scraper, "GEMINI_API_KEY", "test-key"), \
+                 patch.object(scraper, "load_json", return_value=fake_sources), \
+                 patch.object(db, "get_pending", return_value=[]), \
+                 patch.object(db, "get_existing_opportunities_from_supabase", return_value=(set(), set())), \
+                 patch.object(scraper, "fetch_page_text", return_value="X" * 500), \
+                 patch.object(scraper, "extract_opportunities", return_value=fake_extracted), \
+                 patch.object(db, "save_pending") as mock_save_pending, \
+                 patch.object(db, "save_bot_state") as mock_save_state, \
+                 patch.object(whatsapp_notify, "notify_admin_new_opportunities") as mock_wa:
+                scraper.main(dry_run=True)
+                self.assertEqual(mock_save_pending.call_count, 0)
+                self.assertEqual(mock_save_state.call_count, 0)
+                self.assertEqual(mock_wa.call_count, 0)
+
+            with open(report_path, encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual(report["stats"]["rejection_counts"], {"stale_year_2024": 1})
+            self.assertEqual(report["per_source_summary"]["Mock Source"]["hard_reject_count"], 1)
+            self.assertEqual(report["per_source_summary"]["Mock Source"]["accepted_count"], 1)
+            self.assertEqual(len(report["per_source_summary"]["Mock Source"]["sample_items"]), 1)
+        finally:
+            if os.path.exists(report_path):
+                os.remove(report_path)
 
 
 if __name__ == "__main__":
