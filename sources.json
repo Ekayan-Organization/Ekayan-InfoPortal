@@ -56,6 +56,16 @@
       "category_hint": "jobs",
       "multi_item": true,
       "rate_limit_sec": 2.0
+    },
+    {
+      "url": "https://groundzero.community/jobs/mumbai",
+      "label": "Ground Zero (Mumbai NGO & CSR Jobs)",
+      "category_hint": "jobs",
+      "type": "category_page",
+      "multi_item": false,
+      "max_urls": 5,
+      "rate_limit_sec": 2.0,
+      "link_filter_keywords": ["/jobs/"]
     }
   ]
 }
