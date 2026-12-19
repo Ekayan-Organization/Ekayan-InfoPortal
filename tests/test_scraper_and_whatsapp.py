@@ -147,6 +147,20 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
         self.assertIn("https://ekayan-info-portal.vercel.app/opportunity.html?id=ai-test123", card)
         self.assertNotIn("https://ad-heavy-blog.example/mahadbt", card)
 
+    def test_sync_pending_review_sorts_maharashtra_and_pune_first(self):
+        fake_pending = [
+            {"id": "ai-other-sch", "category": "scholarships", "title": "National Test Scholarship", "ai_found_on": "2026-12-18"},
+            {"id": "ai-mh-sch", "category": "scholarships", "title": "MahaDBT Scholarship 2026-27", "ai_found_on": "2026-12-02"},
+            {"id": "ai-other-job", "category": "jobs", "title": "Remote AI Engineer", "ai_found_on": "2026-12-18"},
+            {"id": "ai-pune-job", "category": "jobs", "title": "Regional Director Pune", "ai_found_on": "2026-12-15"},
+        ]
+        state = {"pending_review": []}
+        with patch.object(db, "get_pending", return_value=fake_pending), \
+             patch.object(db, "save_bot_state", return_value=True):
+            synced = whatsapp_notify._sync_pending_review(state)
+        self.assertEqual([x["id"] for x in synced], ["ai-mh-sch", "ai-other-sch", "ai-pune-job", "ai-other-job"])
+        self.assertEqual([x["number"] for x in synced], [1, 2, 3, 4])
+
     def test_reject_all_confirm_backs_up_and_soft_rejects_and_restores(self):
         fake_pending = [{"id": "ai-1", "title": "Item 1"}, {"id": "ai-2", "title": "Item 2"}]
         store = {"state_queue": {"pending_review": list(fake_pending)}}

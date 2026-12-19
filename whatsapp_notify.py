@@ -207,6 +207,34 @@ def _get_category_group(category: str) -> str:
     return "other"
 
 
+_LOCAL_PRIORITY_KEYWORDS = (
+    "pune", "mumbai", "maharashtra", "mht-cet", "mht cet", "mahadbt",
+    "mahasarathi", "nagpur", "nashik", "thane", "aurangabad", "kolhapur"
+)
+
+
+def _is_maharashtra_priority(item: dict) -> bool:
+    """Return True if an opportunity matches Pune / Mumbai / Maharashtra keywords."""
+    haystack = " ".join([
+        str(item.get("title") or ""),
+        str(item.get("organization") or ""),
+        str(item.get("link") or ""),
+        str(item.get("source_url") or ""),
+        str(item.get("description") or ""),
+    ]).lower()
+    return any(kw in haystack for kw in _LOCAL_PRIORITY_KEYWORDS)
+
+
+def _priority_sort_key(item: dict) -> tuple:
+    """Sort key: group (Admissions/Scholarships -> Fellowships/Jobs -> Other), Maharashtra/Pune first, newest first."""
+    group_order = {"admissions_scholarships": 0, "fellowships_jobs": 1, "other": 2}
+    grp = group_order.get(_get_category_group(item.get("category")), 2)
+    local_rank = 0 if _is_maharashtra_priority(item) else 1
+    found_date = str(item.get("ai_found_on") or item.get("created_at") or "")
+    # Negate lexicographical date by inverting chars or sorting separately; use tuple with reverse-friendly key
+    return (grp, local_rank, found_date)
+
+
 def _format_list_item(item: dict) -> str:
     """Format a single opportunity item for WhatsApp LIST / alerts."""
     org = item.get("organization") or "Unknown"
@@ -454,6 +482,14 @@ def _sync_pending_review(state: dict) -> list:
         if opp_id and opp_id not in seen_ids:
             synced.append(opp)
             seen_ids.add(opp_id)
+
+    # Sort by group -> Maharashtra/Pune priority -> newest first, then number sequentially from 1
+    group_order = {"admissions_scholarships": 0, "fellowships_jobs": 1, "other": 2}
+    synced.sort(key=lambda x: str(x.get("ai_found_on") or x.get("created_at") or ""), reverse=True)
+    synced.sort(key=lambda x: (
+        group_order.get(_get_category_group(x.get("category")), 2),
+        0 if _is_maharashtra_priority(x) else 1
+    ))
 
     for idx, item in enumerate(synced):
         item["number"] = idx + 1
