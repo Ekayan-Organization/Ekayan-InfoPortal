@@ -31,6 +31,17 @@ document.addEventListener('DOMContentLoaded', () => {
       return true;
     });
 
+    const localKws = ['pune', 'mumbai', 'maharashtra', 'mht-cet', 'mht cet', 'mahadbt', 'mahasarathi', 'nagpur', 'nashik'];
+    const isLocalPriority = (opp) => {
+      const text = `${opp.title || ''} ${opp.organization || ''} ${opp.link || ''} ${opp.description || ''}`.toLowerCase();
+      return localKws.some(kw => text.includes(kw));
+    };
+    filtered.sort((a, b) => {
+      const localDiff = (isLocalPriority(b) ? 1 : 0) - (isLocalPriority(a) ? 1 : 0);
+      if (localDiff !== 0) return localDiff;
+      return String(b.ai_found_on || b.created_at || '').localeCompare(String(a.ai_found_on || a.created_at || ''));
+    });
+
     if (filtered.length === 0) {
       grid.innerHTML = `
         <div style="grid-column: 1/-1; text-align:center; padding: 3rem; color: var(--text-secondary);">

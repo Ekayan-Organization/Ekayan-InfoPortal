@@ -225,6 +225,20 @@ def _is_maharashtra_priority(item: dict) -> bool:
     return any(kw in haystack for kw in _LOCAL_PRIORITY_KEYWORDS)
 
 
+def _sort_and_number_queue(items: list) -> list:
+    """Sort queue by category group, Maharashtra/Pune priority first, newest first, and number 1..N."""
+    group_order = {"admissions_scholarships": 0, "fellowships_jobs": 1, "other": 2}
+    ordered = list(items)
+    ordered.sort(key=lambda x: str(x.get("ai_found_on") or x.get("created_at") or ""), reverse=True)
+    ordered.sort(key=lambda x: (
+        group_order.get(_get_category_group(x.get("category")), 2),
+        0 if _is_maharashtra_priority(x) else 1
+    ))
+    for idx, item in enumerate(ordered):
+        item["number"] = idx + 1
+    return ordered
+
+
 def _priority_sort_key(item: dict) -> tuple:
     """Sort key: group (Admissions/Scholarships -> Fellowships/Jobs -> Other), Maharashtra/Pune first, newest first."""
     group_order = {"admissions_scholarships": 0, "fellowships_jobs": 1, "other": 2}
@@ -253,7 +267,7 @@ def _format_list_item(item: dict) -> str:
     return line
 
 
-def send_chunked_list(to_number: str, items: list, footer: str):
+def send_chunked_list(to_number: str, items: list, footer: str, header_override: str = None):
     """Groups pending items by category and splits long lists to avoid WhatsApp's 4096-char limit."""
     groups = [
         ("admissions_scholarships", "🎓 *ADMISSIONS & SCHOLARSHIPS*\n──────────────────\n"),
@@ -264,7 +278,7 @@ def send_chunked_list(to_number: str, items: list, footer: str):
     for item in items:
         grouped_items[_get_category_group(item.get("category"))].append(item)
 
-    header = "📋 *Pending Review Queue:*\n\n"
+    header = header_override if header_override is not None else "📋 *Pending Review Queue:*\n\n"
     MAX_WA_LENGTH = 3500
     chunks = []
     current_chunk = header
@@ -357,53 +371,45 @@ def notify_admin_new_opportunities(new_items: list):
             _send_to_admins(f"🧹 *Ekayan Scraper Run:* Auto-rejected {expired_count} newly scraped opportunities because their deadlines were in the past.")
         return
 
-    # Add valid new items to the review queue
+    # Add valid new items to the review queue, sort Maharashtra/Pune first, and re-index 1..N
+    new_ids = set()
     for item in valid_new_items:
+        new_id = item.get("id")
+        if new_id:
+            new_ids.add(new_id)
         pending_review.append({
             "number": 0,
-            "id": item.get("id"),
+            "id": new_id,
             "category": item.get("category"),
             "title": item.get("title"),
             "organization": item.get("organization"),
             "deadline": item.get("deadline"),
             "link": item.get("link"),
             "source_url": item.get("source_url"),
+            "ai_found_on": item.get("ai_found_on"),
+            "description": item.get("description"),
             "needs_review": bool(item.get("needs_review", False))
         })
 
-    # Re-index all numbers from 1 to N
-    for idx, item in enumerate(pending_review):
-        item["number"] = idx + 1
+    pending_review = _sort_and_number_queue(pending_review)
 
     state["pending_review"] = pending_review
     db.save_bot_state(state)
 
-    # Format the WhatsApp message to Admin
-    msg = f"🔔 *Ekayan Scraper — {len(valid_new_items)} New Opportunities Found!*\n"
+    # Send newly found items sorted by category & Maharashtra/Pune priority
+    new_sorted = [it for it in pending_review if it.get("id") in new_ids]
+    header = f"🔔 *Ekayan Scraper — {len(new_sorted)} New Opportunities Found!*\n"
     if expired_count > 0:
-        msg += f"🧹 _(Also auto-rejected {expired_count} expired opportunities)_\n"
-    msg += "\n"
-    
-    for item in pending_review[-len(valid_new_items):]:
-        org = item.get("organization") or "Unknown"
-        if len(org) > 40 or "unspecified" in org.lower() or "details on linked" in org.lower():
-            org = "Unknown"
-            
-        deadline = format_deadline(item.get("deadline"))
-        source_link = (item.get("link") or item.get("source_url") or "").strip()
-        verify_tag = " [⚠️ Verify Link]" if item.get("needs_review") else ""
-        msg += f"*{item['number']}.* *{item['title']}*{verify_tag}\n"
-        msg += f"   🏫 {org} | 📅 {deadline}\n"
-        if source_link:
-            msg += f"   🔗 {source_link}\n"
-        msg += "\n"
-    
-    msg += "Reply:\n"
-    msg += "👉 *APPROVE <number>* (e.g. `APPROVE 1`)\n"
-    msg += "👉 *REJECT <number>* (e.g. `REJECT 2`)\n"
-    msg += "👉 *LIST* (to view all pending opportunities)"
-
-    _send_to_admins(msg)
+        header += f"🧹 _(Also auto-rejected {expired_count} expired opportunities)_\n"
+    header += "\n"
+    footer = (
+        "Reply:\n"
+        "👉 *APPROVE <number>* (e.g. `APPROVE 1`)\n"
+        "👉 *REJECT <number>* (e.g. `REJECT 2`)\n"
+        "👉 *LIST* (to view all pending opportunities)"
+    )
+    for admin_id in ADMIN_WAIDS:
+        send_chunked_list(admin_id, new_sorted, footer, header_override=header)
 
 
 def handle_incoming_whatsapp_message(payload: dict):
@@ -484,15 +490,7 @@ def _sync_pending_review(state: dict) -> list:
             seen_ids.add(opp_id)
 
     # Sort by group -> Maharashtra/Pune priority -> newest first, then number sequentially from 1
-    group_order = {"admissions_scholarships": 0, "fellowships_jobs": 1, "other": 2}
-    synced.sort(key=lambda x: str(x.get("ai_found_on") or x.get("created_at") or ""), reverse=True)
-    synced.sort(key=lambda x: (
-        group_order.get(_get_category_group(x.get("category")), 2),
-        0 if _is_maharashtra_priority(x) else 1
-    ))
-
-    for idx, item in enumerate(synced):
-        item["number"] = idx + 1
+    synced = _sort_and_number_queue(synced)
 
     if synced != existing:
         state["pending_review"] = synced
