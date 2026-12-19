@@ -93,6 +93,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       } catch (e) {}
 
+      const rawDesc = opp.description || '';
+      const shortDesc = rawDesc.length > 200 ? `${rawDesc.slice(0, 197)}...` : rawDesc;
+      const detailUrl = `opportunity.html?id=${encodeURIComponent(opp.id)}`;
+
       const card = document.createElement('div');
       card.className = 'card';
       card.innerHTML = `
@@ -104,10 +108,10 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <h3 class="card-title">${opp.title}</h3>
         <div class="card-org">${opp.organization}</div>
-        <p class="card-desc">${opp.description}</p>
+        <p class="card-desc">${shortDesc}</p>
         <div class="card-footer">
           <span class="card-source" title="${displayLink}">Source: ${sourceName}</span>
-          <a href="${displayLink}" target="_blank" class="btn btn-primary">Apply / More Info</a>
+          <a href="${detailUrl}" class="btn btn-primary">View Details →</a>
         </div>
       `;
       grid.appendChild(card);

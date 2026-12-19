@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Opportunity Details | Ekayan Info Portal</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <style>
+    .detail-wrap {
+      max-width: 780px;
+      margin: 2rem auto;
+      padding: 0 1rem 3rem;
+    }
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-weight: 600;
+      margin-bottom: 1.25rem;
+    }
+    .back-link:hover {
+      color: var(--primary);
+    }
+    .detail-card {
+      background: var(--card-bg, rgba(255, 255, 255, 0.04));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      padding: 2rem;
+    }
+    .detail-title {
+      font-size: 1.6rem;
+      margin: 0.75rem 0 0.4rem;
+      line-height: 1.3;
+    }
+    .detail-org {
+      color: var(--text-secondary);
+      font-weight: 500;
+      margin-bottom: 1.5rem;
+    }
+    .detail-body {
+      line-height: 1.7;
+      font-size: 1rem;
+      white-space: pre-line;
+      margin-bottom: 1.75rem;
+    }
+    .detail-disclaimer {
+      background: rgba(239, 68, 68, 0.08);
+      border-left: 4px solid #ef4444;
+      padding: 1rem 1.25rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      margin-bottom: 1.75rem;
+    }
+    .detail-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: center;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <a href="portal.html" class="logo"><span>Ekayan</span> Info Portal</a>
+  </header>
+
+  <main class="detail-wrap">
+    <a href="portal.html" class="back-link">← Back to All Opportunities</a>
+    <div id="detail-container" class="detail-card">
+      <p style="color: var(--text-secondary);">Loading opportunity details...</p>
+    </div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/config.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/opportunity.js"></script>
+</body>
+</html>

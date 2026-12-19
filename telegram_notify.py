@@ -9,6 +9,7 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "")
 TELEGRAM_ADMIN_CHAT_ID = os.getenv("TELEGRAM_ADMIN_CHAT_ID", "")
+PORTAL_BASE_URL = os.getenv("PORTAL_BASE_URL", "https://ekayan-info-portal.vercel.app").rstrip("/")
 
 def send_telegram_message(text_message: str, parse_mode: str = "HTML") -> bool:
     """Sends a message to the Telegram channel using the Bot API."""
@@ -94,7 +95,11 @@ def format_opportunity_card(opp: dict) -> str:
     if desc:
         card += f"📝 <b>Details:</b>\n<i>{desc}</i>\n\n"
 
-    if link:
+    opp_id = str(opp.get("id") or "").strip()
+    if opp_id:
+        portal_link = f"{PORTAL_BASE_URL}/opportunity.html?id={opp_id}"
+        card += f"🔗 <a href='{html.escape(portal_link)}'><b>View Ad-Free Details &amp; Apply</b></a>\n\n"
+    elif link:
         card += f"🔗 <a href='{link}'><b>Apply / More Info</b></a>\n\n"
 
     card += (

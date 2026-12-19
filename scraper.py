@@ -359,7 +359,7 @@ For each opportunity found, return a JSON array with objects using exactly this 
   "category": "admissions" | "scholarships" | "fellowships" | "jobs",
   "organization": "Name of the offering institution/company",
   "deadline": "YYYY-MM-DD format, or null if not found",
-  "description": "2-3 sentence summary covering who is eligible and what is offered",
+  "description": "Structured ad-free summary (4-6 lines) covering: Eligibility, Benefits/Stipend/Salary, Required Documents (if mentioned), and How to Apply",
   "link": "Direct application or info URL if available, else the source URL"
 }}
 

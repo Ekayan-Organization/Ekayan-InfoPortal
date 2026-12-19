@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import scraper
 import whatsapp_notify
+import telegram_notify
 import db
 
 
@@ -131,6 +132,20 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
         self.assertIn("https://actual-link.org/apply", formatted)
         self.assertNotIn("https://parent-page.org/list", formatted)
         self.assertIn("[⚠️ Verify Link]", formatted)
+
+    def test_telegram_card_links_to_ad_free_portal_detail_page(self):
+        opp = {
+            "id": "ai-test123",
+            "title": "MahaDBT Scholarship",
+            "organization": "Govt of Maharashtra",
+            "category": "scholarships",
+            "deadline": "2027-03-31",
+            "description": "Eligibility: Maharashtra students.",
+            "link": "https://ad-heavy-blog.example/mahadbt"
+        }
+        card = telegram_notify.format_opportunity_card(opp)
+        self.assertIn("https://ekayan-info-portal.vercel.app/opportunity.html?id=ai-test123", card)
+        self.assertNotIn("https://ad-heavy-blog.example/mahadbt", card)
 
     def test_reject_all_confirm_backs_up_and_soft_rejects_and_restores(self):
         fake_pending = [{"id": "ai-1", "title": "Item 1"}, {"id": "ai-2", "title": "Item 2"}]
