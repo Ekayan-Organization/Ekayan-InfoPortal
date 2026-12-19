@@ -466,9 +466,22 @@ def handle_incoming_whatsapp_message(payload: dict):
  
  
 def _sync_pending_review(state: dict) -> list:
-    """Sync bot_state.pending_review with live 'pending' rows from Supabase."""
+    """Sync bot_state.pending_review with live 'pending' rows from Supabase, auto-rejecting expired items."""
     pending_db = db.get_pending()
-    pending_db_map = {item.get("id"): item for item in pending_db if item.get("id")}
+    active_db = []
+    auto_rejected = 0
+    for item in pending_db:
+        if is_deadline_expired(item.get("deadline")):
+            opp_id = item.get("id")
+            if opp_id and db.update_opportunity_status(opp_id, "rejected"):
+                auto_rejected += 1
+        else:
+            active_db.append(item)
+
+    if auto_rejected:
+        print(f"[WA Bot] Auto-rejected {auto_rejected} expired pending item(s) during LIST sync.")
+
+    pending_db_map = {item.get("id"): item for item in active_db if item.get("id")}
 
     existing = state.get("pending_review", [])
     synced = []
@@ -483,7 +496,7 @@ def _sync_pending_review(state: dict) -> list:
             synced.append(merged)
             seen_ids.add(opp_id)
 
-    for opp in pending_db:
+    for opp in active_db:
         opp_id = opp.get("id")
         if opp_id and opp_id not in seen_ids:
             synced.append(opp)

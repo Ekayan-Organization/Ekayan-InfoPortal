@@ -161,6 +161,19 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
         self.assertEqual([x["id"] for x in synced], ["ai-mh-sch", "ai-other-sch", "ai-pune-job", "ai-other-job"])
         self.assertEqual([x["number"] for x in synced], [1, 2, 3, 4])
 
+    def test_sync_pending_review_auto_rejects_expired_items(self):
+        fake_pending = [
+            {"id": "ai-exp", "category": "scholarships", "title": "Expired Opp", "deadline": "2020-01-01"},
+            {"id": "ai-live", "category": "scholarships", "title": "Maharashtra Active", "deadline": "2099-12-31"},
+        ]
+        state = {"pending_review": []}
+        with patch.object(db, "get_pending", return_value=fake_pending), \
+             patch.object(db, "update_opportunity_status", return_value=True) as mock_upd, \
+             patch.object(db, "save_bot_state", return_value=True):
+            synced = whatsapp_notify._sync_pending_review(state)
+        mock_upd.assert_called_once_with("ai-exp", "rejected")
+        self.assertEqual([x["id"] for x in synced], ["ai-live"])
+
     def test_reject_all_confirm_backs_up_and_soft_rejects_and_restores(self):
         fake_pending = [{"id": "ai-1", "title": "Item 1"}, {"id": "ai-2", "title": "Item 2"}]
         store = {"state_queue": {"pending_review": list(fake_pending)}}
