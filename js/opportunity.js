@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const { data, error } = await window.supabaseClient
         .from('opportunities')
-        .select('*')
+        .select('id,category,title,organization,deadline,description,link,source_url')
         .eq('id', oppId)
         .eq('status', 'approved')
         .limit(1);

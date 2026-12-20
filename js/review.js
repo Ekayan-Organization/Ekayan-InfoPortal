@@ -13,16 +13,21 @@ window.switchAdminTab = function(tab) {
 // Pending data helpers
 // ─────────────────────────────────────────────
 async function getPending() {
-  if (window.supabaseClient) {
+  if (window.USE_SUPABASE) {
     try {
-      const { data, error } = await window.supabaseClient
-        .from('opportunities')
-        .select('*')
-        .eq('status', 'pending');
-      if (!error && data) return data;
-      console.warn("Supabase pending fetch failed, falling back to LocalStorage:", error);
+      const headers = window.getAdminAuthHeaders ? window.getAdminAuthHeaders() : {};
+      const res = await fetch(window.apiUrl ? window.apiUrl('/pending-opportunities') : '/pending-opportunities', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.items)) {
+          return data.items;
+        }
+      }
+      console.warn("Server pending fetch failed:", res.status);
+      return [];
     } catch (e) {
-      console.warn("Supabase pending fetch connection failed:", e);
+      console.warn("Server pending fetch connection failed:", e);
+      return [];
     }
   }
   return JSON.parse(localStorage.getItem('ekayan_pending') || '[]');
@@ -119,82 +124,35 @@ function getEffectiveLink(link, source) {
   return link.trim();
 }
 
-// Approve: move from pending → live opportunities
+// Approve: move from pending → live opportunities via authenticated Flask endpoint
 // ─────────────────────────────────────────────
 async function handleApprove(id) {
-  let item = null;
-  
-  if (window.supabaseClient) {
+  if (window.USE_SUPABASE) {
     try {
-      // Retrieve the pending item first to resolve its link
-      const { data: findData, error: findError } = await window.supabaseClient
-        .from('opportunities')
-        .select('*')
-        .eq('id', id);
-        
-      if (!findError && findData && findData.length > 0) {
-        const tempItem = findData[0];
-        const resolvedLink = getEffectiveLink(tempItem.link, tempItem.source_url);
-        
-        const { data, error } = await window.supabaseClient
-          .from('opportunities')
-          .update({ 
-            status: 'approved',
-            link: resolvedLink
-          })
-          .eq('id', id)
-          .select();
-          
-        if (!error && data && data.length > 0) {
-          item = data[0];
-        }
-      }
-      if (findError) {
-        console.warn("Supabase approval failed, trying LocalStorage fallback:", findError);
-      }
-    } catch (e) {
-      console.warn("Supabase approval failed:", e);
-    }
-  }
-  
-  if (!item) {
-    // LocalStorage fallback
-    let pending = JSON.parse(localStorage.getItem('ekayan_pending') || '[]');
-    const idx = pending.findIndex(i => i.id === id);
-    if (idx !== -1) {
-      pending[idx].status = 'approved';
-      item = pending[idx];
-      savePendingLocal(pending);
-      
-      // Save to live list
-      let live = JSON.parse(localStorage.getItem('ekayan_opportunities') || '[]');
-      live.push({
-        id: item.id,
-        category: item.category,
-        title: item.title,
-        organization: item.organization,
-        deadline: item.deadline,
-        description: item.description,
-        link: getEffectiveLink(item.link, item.source_url)
-      });
-      localStorage.setItem('ekayan_opportunities', JSON.stringify(live));
-    }
-  }
+      const pendingItems = await getPending();
+      const target = pendingItems.find(i => i.id === id);
+      const resolvedLink = target ? getEffectiveLink(target.link, target.source_url) : undefined;
 
-  await renderReviewQueue();
-  if (typeof renderTable === 'function') await renderTable();
-
-  if (item) {
-    // Also notify the server so it can trigger WhatsApp & Telegram notifications
-    try {
-      const res = await fetch('/approve-opportunity', {
+      const authHeaders = window.getAdminAuthHeaders
+        ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+        : { 'Content-Type': 'application/json' };
+      const res = await fetch(window.apiUrl ? window.apiUrl('/approve-opportunity') : '/approve-opportunity', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.id, opportunity: item })
+        headers: authHeaders,
+        body: JSON.stringify({ id, link: resolvedLink })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        alert(`✅ "${item.title}" is now live on the public portal!\n\n⚠️ Notification error: ${data.error || 'Server error'}`);
+        alert(`⚠️ Approval failed: ${data.error || 'Server error'}`);
+        return;
+      }
+
+      const item = data.opportunity || target || { title: id };
+      await renderReviewQueue();
+      if (typeof renderTable === 'function') await renderTable();
+
+      if (data.already_approved) {
+        alert(`ℹ️ "${item.title}" was already approved.`);
         return;
       }
 
@@ -208,9 +166,37 @@ async function handleApprove(id) {
         alert(`✅ "${item.title}" is now live on the public portal!\n\n(WhatsApp & Telegram notifications not yet configured)`);
       }
     } catch (err) {
-      // Server not running — that's fine, just show the basic alert
-      alert(`✅ "${item.title}" is now live on the public portal!`);
+      alert(`⚠️ Could not reach server to approve opportunity: ${err.message}`);
     }
+    return;
+  }
+
+  // LocalStorage fallback (when USE_SUPABASE is false)
+  let item = null;
+  let pending = JSON.parse(localStorage.getItem('ekayan_pending') || '[]');
+  const idx = pending.findIndex(i => i.id === id);
+  if (idx !== -1) {
+    pending[idx].status = 'approved';
+    item = pending[idx];
+    savePendingLocal(pending);
+
+    let live = JSON.parse(localStorage.getItem('ekayan_opportunities') || '[]');
+    live.push({
+      id: item.id,
+      category: item.category,
+      title: item.title,
+      organization: item.organization,
+      deadline: item.deadline,
+      description: item.description,
+      link: getEffectiveLink(item.link, item.source_url)
+    });
+    localStorage.setItem('ekayan_opportunities', JSON.stringify(live));
+  }
+
+  await renderReviewQueue();
+  if (typeof renderTable === 'function') await renderTable();
+  if (item) {
+    alert(`✅ "${item.title}" is now live on the public portal!`);
   }
 }
 
@@ -219,23 +205,30 @@ async function handleApprove(id) {
 // ─────────────────────────────────────────────
 async function handleReject(id) {
   if (!confirm('Reject this opportunity? It will be removed from the queue.')) return;
-  
-  if (window.supabaseClient) {
+
+  if (window.USE_SUPABASE) {
     try {
-      const { error } = await window.supabaseClient
-        .from('opportunities')
-        .update({ status: 'rejected' })
-        .eq('id', id);
-      if (!error) {
-        await renderReviewQueue();
+      const authHeaders = window.getAdminAuthHeaders
+        ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+        : { 'Content-Type': 'application/json' };
+      const res = await fetch(window.apiUrl ? window.apiUrl('/reject-opportunity') : '/reject-opportunity', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ id })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        alert(`⚠️ Reject failed: ${data.error || 'Server error'}`);
         return;
       }
-      console.warn("Supabase reject failed, falling back to LocalStorage:", error);
+      await renderReviewQueue();
+      return;
     } catch (e) {
-      console.warn("Supabase reject failed:", e);
+      alert(`⚠️ Could not reach server to reject opportunity: ${e.message}`);
+      return;
     }
   }
-  
+
   // Local fallback
   let pending = JSON.parse(localStorage.getItem('ekayan_pending') || '[]');
   const idx = pending.findIndex(i => i.id === id);
@@ -254,23 +247,18 @@ async function syncPendingWithFile() {
     const res = await fetch('./pending.json');
     if (!res.ok) return;
     const fileItems = await res.json();
-    if (!Array.isArray(fileItems)) return;
+    if (!Array.isArray(fileItems) || fileItems.length === 0) return;
 
-    if (window.supabaseClient) {
-      for (const item of fileItems) {
-        if (!item.status) item.status = 'pending';
-        
-        const { data, error } = await window.supabaseClient
-          .from('opportunities')
-          .select('id')
-          .eq('id', item.id);
-          
-        if (!error && (!data || data.length === 0)) {
-          await window.supabaseClient
-            .from('opportunities')
-            .insert(item);
-        }
-      }
+    if (window.USE_SUPABASE) {
+      const authHeaders = window.getAdminAuthHeaders
+        ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+        : { 'Content-Type': 'application/json' };
+      if (!authHeaders['Authorization']) return;
+      await fetch(window.apiUrl ? window.apiUrl('/sync-pending') : '/sync-pending', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ items: fileItems })
+      });
     } else {
       // Local fallback
       let pending = JSON.parse(localStorage.getItem('ekayan_pending') || '[]');
@@ -305,8 +293,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.textContent = '⏳ Running Scraper...';
       
       try {
-        const res = await fetch('/run-scraper', {
-          method: 'POST'
+        const authHeaders = window.getAdminAuthHeaders ? window.getAdminAuthHeaders() : {};
+        const res = await fetch(window.apiUrl ? window.apiUrl('/run-scraper') : '/run-scraper', {
+          method: 'POST',
+          headers: authHeaders
         });
         const data = await res.json();
         

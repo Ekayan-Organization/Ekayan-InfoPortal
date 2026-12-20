@@ -2,13 +2,15 @@ import os
 import sys
 import unittest
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
+os.environ.setdefault("EKAYAN_SKIP_STARTUP_ENV_CHECK", "true")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import scraper
 import whatsapp_notify
 import telegram_notify
+import server
 import db
 
 
@@ -251,6 +253,286 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
         finally:
             if os.path.exists(report_path):
                 os.remove(report_path)
+
+
+class TestPhase1ServerSecurity(unittest.TestCase):
+    VALID_SECRET = "test-admin-secret-at-least-24-chars"
+
+    def setUp(self):
+        server._ADMIN_RATE_BUCKET.clear()
+        server._AUTH_FAIL_BUCKET.clear()
+        self.client = server.app.test_client()
+
+    def test_admin_secret_must_be_at_least_24_chars(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": "short-secret"}):
+            with self.assertRaises(RuntimeError):
+                server.get_admin_secret()
+
+    def test_webhook_verify_token_required_at_startup_and_empty_never_matches(self):
+        with patch.dict(os.environ, {"WEBHOOK_VERIFY_TOKEN": ""}):
+            with self.assertRaises(RuntimeError):
+                server.get_webhook_verify_token()
+            r = self.client.get("/webhook?hub.mode=subscribe&hub.verify_token=&hub.challenge=abc")
+            self.assertEqual(r.status_code, 403)
+
+    def test_proxyfix_and_successful_login_resets_failure_counter(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            # 3 failed attempts from ProxyFix-resolved client IP 198.51.100.10
+            for _ in range(3):
+                r = self.client.post(
+                    "/verify-admin",
+                    headers={"Authorization": "Bearer wrong", "X-Forwarded-For": "198.51.100.10"},
+                    environ_base={"REMOTE_ADDR": "10.0.0.1"},
+                )
+                self.assertEqual(r.status_code, 401)
+            self.assertEqual(len(server._AUTH_FAIL_BUCKET.get("198.51.100.10", [])), 3)
+
+            # Successful login resets failure counter for that IP
+            r_ok = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "X-Forwarded-For": "198.51.100.10"},
+                environ_base={"REMOTE_ADDR": "10.0.0.1"},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertNotIn("198.51.100.10", server._AUTH_FAIL_BUCKET)
+
+    def test_admin_routes_require_bearer_auth(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            for idx, path in enumerate(("/run-scraper", "/approve-opportunity", "/save-source", "/delete-source", "/test-source", "/verify-admin")):
+                resp = self.client.post(path, json={}, environ_base={"REMOTE_ADDR": f"203.0.113.{idx + 1}"})
+                self.assertEqual(resp.status_code, 401, f"Expected 401 for {path}")
+
+            ok_resp = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}"},
+                environ_base={"REMOTE_ADDR": "203.0.113.99"},
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+
+    def test_verify_admin_rate_limits_after_5_failed_attempts(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            for _ in range(5):
+                r = self.client.post(
+                    "/verify-admin",
+                    headers={"Authorization": "Bearer wrong-secret", "Origin": "https://ekayan-info-portal.vercel.app"},
+                )
+                self.assertEqual(r.status_code, 401)
+                self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+
+            r6 = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal.vercel.app"},
+            )
+            self.assertEqual(r6.status_code, 429)
+            self.assertEqual(r6.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+            self.assertIsNone(r6.headers.get("Access-Control-Allow-Credentials"))
+
+    def test_cors_allowlist_and_vary_origin(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            r_ok = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal.vercel.app"},
+            )
+            self.assertEqual(r_ok.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+            self.assertEqual(r_ok.headers.get("Vary"), "Origin")
+            self.assertIsNone(r_ok.headers.get("Access-Control-Allow-Credentials"))
+
+            r_bad = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://evil.example"},
+            )
+            self.assertIsNone(r_bad.headers.get("Access-Control-Allow-Origin"))
+            self.assertEqual(r_bad.headers.get("Vary"), "Origin")
+
+    def test_debug_fetch_gated_by_env_flag(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET, "ENABLE_DEBUG_ENDPOINTS": "false"}):
+            r = self.client.get("/debug-fetch?url=https://example.com", headers={"Authorization": f"Bearer {self.VALID_SECRET}"})
+            self.assertEqual(r.status_code, 404)
+
+    def test_ssrf_blocks_ipv4_ipv6_mapped_and_redirects_with_generic_error(self):
+        self.assertFalse(server.is_safe_ip("127.0.0.1"))
+        self.assertFalse(server.is_safe_ip("169.254.169.254"))
+        self.assertFalse(server.is_safe_ip("10.0.0.5"))
+        self.assertFalse(server.is_safe_ip("::1"))
+        self.assertFalse(server.is_safe_ip("fc00::1"))
+        self.assertFalse(server.is_safe_ip("::ffff:127.0.0.1"))
+        self.assertFalse(server.is_safe_ip("::ffff:169.254.169.254"))
+        self.assertTrue(server.is_safe_ip("93.184.216.34"))
+
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                server.resolve_and_validate_url(bad_url)
+            self.assertEqual(str(ctx.exception), "URL is not allowed.")
+
+        # Test redirect to private IP is blocked and error message is generic
+        fake_resp = MagicMock()
+        fake_resp.status = 302
+        fake_resp.headers = {"Location": "http://169.254.169.254/latest/meta-data/"}
+        fake_pool = MagicMock()
+        fake_pool.request.return_value = fake_resp
+
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET, "ENABLE_DEBUG_ENDPOINTS": "true"}), \
+             patch.object(server.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 80))]), \
+             patch.object(server.urllib3, "HTTPConnectionPool", return_value=fake_pool):
+            r = self.client.get(
+                "/debug-fetch?url=http://public.example/redirect",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}"},
+            )
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(r.get_json()["error"], "URL is not allowed.")
+
+    def test_ssrf_https_tls_verified_ignores_proxies_caps_2mb_and_test_source_works(self):
+        # Verify >2MB stream is capped at 2MB, TLS cert verification is enabled, and HTTP_PROXY is ignored
+        big_chunk = b"a" * (1024 * 1024)
+        fake_resp = MagicMock()
+        fake_resp.status = 200
+        fake_resp.headers = {}
+        fake_resp.stream.return_value = [big_chunk, big_chunk, big_chunk]  # 3 MB total
+        fake_pool = MagicMock()
+        fake_pool.request.return_value = fake_resp
+
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:8888", "HTTPS_PROXY": "http://127.0.0.1:8888"}), \
+             patch.object(server.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(server.urllib3, "HTTPSConnectionPool", return_value=fake_pool) as mock_https_pool:
+            status, body = server.safe_fetch_url("https://example.org/big")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(body), server.MAX_RESPONSE_BYTES)
+            _, kwargs = mock_https_pool.call_args
+            self.assertEqual(kwargs["cert_reqs"], "CERT_REQUIRED")
+            self.assertEqual(kwargs["server_hostname"], "example.org")
+            self.assertEqual(kwargs["assert_hostname"], "example.org")
+
+        # Verify normal public HTTPS URL works through /test-source
+        html_sample = '<html><body><a href="https://example.org/scholarship-2027">Test</a></body></html>'.encode("utf-8")
+        fake_resp2 = MagicMock()
+        fake_resp2.status = 200
+        fake_resp2.headers = {}
+        fake_resp2.stream.return_value = [html_sample]
+        fake_pool2 = MagicMock()
+        fake_pool2.request.return_value = fake_resp2
+
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}), \
+             patch.object(server.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch.object(server.urllib3, "HTTPSConnectionPool", return_value=fake_pool2):
+            r = self.client.post(
+                "/test-source",
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}"},
+                json={"url": "https://example.org/list", "filter_keywords": "scholarship"},
+            )
+            self.assertEqual(r.status_code, 200)
+            data = r.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["discovered_urls"], ["https://example.org/scholarship-2027"])
+
+
+class TestPhase2SupabaseRLSAndAdminEndpoints(unittest.TestCase):
+    VALID_SECRET = "test_admin_secret_at_least_24_chars_long"
+
+    def setUp(self):
+        self.client = server.app.test_client()
+        with server._RATE_LOCK:
+            server._ADMIN_RATE_BUCKET.clear()
+            server._AUTH_FAIL_BUCKET.clear()
+
+    def test_db_missing_env_fails_loudly(self):
+        with patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_SERVICE_ROLE_KEY": ""}, clear=False):
+            with self.assertRaises(RuntimeError):
+                db.get_supabase_config()
+
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": ""}, clear=False):
+            with self.assertRaises(RuntimeError):
+                db.get_supabase_config()
+
+    def test_db_id_validation_prevents_filter_injection(self):
+        for bad_id in ("abc&status=eq.approved", "abc.123", "a/b", "", "id with space"):
+            with self.assertRaises(ValueError):
+                db.validate_id(bad_id, "id")
+
+        self.assertEqual(db.validate_id("opp-123_ABC", "id"), "opp-123_ABC")
+
+        fake_resp = MagicMock()
+        fake_resp.json.return_value = [{"id": "opp-123_ABC", "status": "pending"}]
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "svc_secret_value"}), \
+             patch.object(db.requests, "get", return_value=fake_resp) as mock_get:
+            row = db.get_opportunity_by_id("opp-123_ABC")
+            self.assertEqual(row["id"], "opp-123_ABC")
+            _, kwargs = mock_get.call_args
+            self.assertEqual(kwargs["params"], {"id": "eq.opp-123_ABC", "limit": "1"})
+
+    def test_new_admin_endpoints_require_auth(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            self.assertEqual(self.client.get("/pending-opportunities").status_code, 401)
+            for path in ("/reject-opportunity", "/upsert-opportunity", "/delete-opportunity", "/sync-pending"):
+                self.assertEqual(self.client.post(path, json={"id": "opp-1"}).status_code, 401)
+
+    def test_upsert_and_sync_validation_rejects_bad_inputs_and_whitelists_fields(self):
+        headers = {"Authorization": f"Bearer {self.VALID_SECRET}"}
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            # Bad link scheme
+            r = self.client.post(
+                "/upsert-opportunity",
+                headers=headers,
+                json={"id": "opp-1", "title": "Test", "category": "jobs", "link": "javascript:alert(1)"},
+            )
+            self.assertEqual(r.status_code, 400)
+
+            # Bad status
+            r = self.client.post(
+                "/upsert-opportunity",
+                headers=headers,
+                json={"id": "opp-1", "title": "Test", "category": "jobs", "status": "hacked"},
+            )
+            self.assertEqual(r.status_code, 400)
+
+            # Unknown fields stripped via whitelist
+            with patch.object(server.db, "upsert_opportunity", side_effect=lambda o: o) as mock_upsert:
+                r = self.client.post(
+                    "/upsert-opportunity",
+                    headers=headers,
+                    json={
+                        "id": "opp-1",
+                        "title": "Test",
+                        "category": "jobs",
+                        "link": "https://example.org/apply",
+                        "evil_col": "injected",
+                        "created_at": "1999-01-01",
+                    },
+                )
+                self.assertEqual(r.status_code, 200)
+                stored = mock_upsert.call_args[0][0]
+                self.assertNotIn("evil_col", stored)
+                self.assertNotIn("created_at", stored)
+                self.assertEqual(stored["status"], "approved")
+
+            # Sync item count cap (>100 rejected)
+            too_many = [{"id": f"opp-{i}", "title": "T", "category": "jobs"} for i in range(101)]
+            r = self.client.post("/sync-pending", headers=headers, json={"items": too_many})
+            self.assertEqual(r.status_code, 400)
+
+    def test_approve_opportunity_db_first_and_idempotent(self):
+        headers = {"Authorization": f"Bearer {self.VALID_SECRET}"}
+        with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
+            # 1. Already approved -> idempotent 200, no DB update, no notifications
+            with patch.object(server.db, "get_opportunity_by_id", return_value={"id": "opp-1", "title": "T", "status": "approved"}), \
+                 patch.object(server.db, "update_opportunity_fields") as mock_upd:
+                r = self.client.post("/approve-opportunity", headers=headers, json={"id": "opp-1"})
+                self.assertEqual(r.status_code, 200)
+                data = r.get_json()
+                self.assertTrue(data["already_approved"])
+                self.assertFalse(data["whatsapp_sent"])
+                self.assertFalse(data["telegram_sent"])
+                mock_upd.assert_not_called()
+
+            # 2. DB update failure -> 500 and no notifications
+            with patch.object(server.db, "get_opportunity_by_id", return_value={"id": "opp-2", "title": "T", "status": "pending"}), \
+                 patch.object(server.db, "update_opportunity_fields", return_value=None):
+                r = self.client.post("/approve-opportunity", headers=headers, json={"id": "opp-2"})
+                self.assertEqual(r.status_code, 500)
 
 
 if __name__ == "__main__":

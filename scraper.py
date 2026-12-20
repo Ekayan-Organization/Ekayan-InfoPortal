@@ -48,13 +48,6 @@ if sys.platform.startswith('win'):
 #  CONFIG — Add your Gemini API key here
 # ─────────────────────────────────────────────
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://xzbnlvqeesxwtidsupvy.supabase.co")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh6Ym5sdnFlZXN4d3RpZHN1cHZ5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU1NzUzODIsImV4cCI6MjEwMTE1MTM4Mn0.mU1iW3l66zb7eixpf4KqwEntCcyG90MnFNzmW74oeO4")
-
-# Auto-correct SUPABASE_URL if it is configured as the Dashboard URL instead of the REST API URL
-if SUPABASE_URL and "supabase.com/dashboard/project/" in SUPABASE_URL:
-    project_ref = SUPABASE_URL.split("supabase.com/dashboard/project/")[-1].split("?")[0].strip("/")
-    SUPABASE_URL = f"https://{project_ref}.supabase.co"
 
 # Toggle this to True when you want to sync opportunities to Supabase cloud database
 USE_SUPABASE = True
@@ -288,58 +281,17 @@ if GEMINI_API_KEY and GEMINI_API_KEY != "YOUR_GEMINI_API_KEY_HERE":
 
 def get_existing_opportunities_from_supabase() -> tuple:
     """Fetch existing titles and links/source_urls from Supabase to prevent duplicates."""
-    if not USE_SUPABASE or not SUPABASE_URL or not SUPABASE_KEY:
+    if not USE_SUPABASE:
         return set(), set()
-    try:
-        url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/opportunities?select=title,link,source_url"
-        headers = {
-            "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_KEY}"
-        }
-        resp = requests.get(url, headers=headers, timeout=10)
-        resp.raise_for_status()
-        titles = set()
-        links = set()
-        for item in resp.json():
-            if item.get("title"):
-                titles.add(item.get("title").lower().strip())
-            if item.get("link"):
-                links.add(str(item.get("link")).lower().strip())
-            if item.get("source_url"):
-                links.add(str(item.get("source_url")).lower().strip())
-        return titles, links
-    except Exception as e:
-        print(f"  ⚠ Could not fetch existing opportunities from Supabase: {e}")
-        return set(), set()
+    return db.get_existing_opportunities_from_supabase()
 
 
 def push_to_supabase(opportunities: list) -> None:
-    """Push opportunities directly to the Supabase opportunities table using HTTP REST API."""
-    if not USE_SUPABASE or not SUPABASE_URL or not SUPABASE_KEY:
+    """Push opportunities directly to the Supabase opportunities table using db service-role client."""
+    if not USE_SUPABASE:
         return
-        
-    try:
-        url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/opportunities"
-        headers = {
-            "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_KEY}",
-            "Content-Type": "application/json",
-            "Prefer": "resolution=merge-duplicates"
-        }
-        
-        # Ensure status defaults to pending
-        payload = []
-        for opp in opportunities:
-            item = opp.copy()
-            if "status" not in item:
-                item["status"] = "pending"
-            payload.append(item)
-            
-        resp = requests.post(url, headers=headers, json=payload, timeout=15)
-        resp.raise_for_status()
-        print(f"   ☁ Synced {len(payload)} items to Supabase cloud.")
-    except Exception as e:
-        print(f"  ⚠ Supabase push warning: {e}")
+    if db.save_pending(opportunities):
+        print(f"   ☁ Synced {len(opportunities)} items to Supabase cloud.")
 
 EXTRACTION_PROMPT = """
 You are an assistant helping an Indian NGO called Ekayan Foundation find opportunities for underprivileged youth.

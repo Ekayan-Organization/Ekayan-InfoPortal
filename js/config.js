@@ -13,3 +13,13 @@ const supabaseClient = (USE_SUPABASE && supabaseUrl && supabaseKey && window.sup
 
 window.USE_SUPABASE = USE_SUPABASE;
 window.supabaseClient = supabaseClient;
+
+// Route API requests from Vercel static frontend to the Render Flask backend
+const API_BASE_URL = (
+  window.location.hostname === 'ekayan-info-portal.vercel.app' ||
+  window.location.hostname.endsWith('.vercel.app')
+) ? 'https://ekayan-infoportal-2.onrender.com' : '';
+window.API_BASE_URL = API_BASE_URL;
+window.apiUrl = function(path) {
+  return `${API_BASE_URL}${path}`;
+};

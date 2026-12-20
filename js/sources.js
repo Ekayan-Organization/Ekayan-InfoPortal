@@ -55,7 +55,7 @@ async function loadSources() {
   tableBody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Loading sources...</td></tr>';
   
   try {
-    const res = await fetch('/list-sources');
+    const res = await fetch(window.apiUrl ? window.apiUrl('/list-sources') : '/list-sources');
     if (!res.ok) throw new Error('Failed to fetch sources');
     const data = await res.json();
     const sources = data.sources || [];
@@ -122,9 +122,10 @@ async function testSourceUrl() {
   testResultsDiv.style.display = 'block';
   
   try {
-    const res = await fetch('/test-source', {
+    const authHeaders = window.getAdminAuthHeaders ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+    const res = await fetch(window.apiUrl ? window.apiUrl('/test-source') : '/test-source', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         url: urlInput,
         filter_keywords: keywordsInput
@@ -214,9 +215,10 @@ async function saveSourceToScraper() {
   }
   
   try {
-    const res = await fetch('/save-source', {
+    const authHeaders = window.getAdminAuthHeaders ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+    const res = await fetch(window.apiUrl ? window.apiUrl('/save-source') : '/save-source', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         url: urlInput,
         label: labelInput,
@@ -247,9 +249,10 @@ async function deleteSource(url) {
   }
   
   try {
-    const res = await fetch('/delete-source', {
+    const authHeaders = window.getAdminAuthHeaders ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+    const res = await fetch(window.apiUrl ? window.apiUrl('/delete-source') : '/delete-source', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ url: url })
     });
     

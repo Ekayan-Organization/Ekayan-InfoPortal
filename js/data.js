@@ -67,7 +67,7 @@ window.getOpportunities = async function() {
     try {
       const { data, error } = await window.supabaseClient
         .from('opportunities')
-        .select('*')
+        .select('id,category,title,organization,deadline,description,link,ai_found_on,created_at')
         .eq('status', 'approved');
       if (!error && data) return data;
       console.warn("Supabase query error, falling back to LocalStorage:", error);
@@ -79,21 +79,25 @@ window.getOpportunities = async function() {
 };
 
 // ─────────────────────────────────────────────
-// Upsert (Insert or Update) opportunity
+// Upsert (Insert or Update) opportunity via authenticated Flask endpoint
 // ─────────────────────────────────────────────
 window.upsertOpportunity = async function(opp) {
-  if (window.supabaseClient) {
-    try {
-      const { error } = await window.supabaseClient
-        .from('opportunities')
-        .upsert(opp);
-      if (!error) return;
-      console.warn("Supabase upsert error, falling back to LocalStorage:", error);
-    } catch (e) {
-      console.warn("Supabase connection failed, falling back to LocalStorage:", e);
+  if (window.USE_SUPABASE) {
+    const headers = window.getAdminAuthHeaders
+      ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+      : { 'Content-Type': 'application/json' };
+    const res = await fetch(window.apiUrl ? window.apiUrl('/upsert-opportunity') : '/upsert-opportunity', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(opp)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to save opportunity (${res.status})`);
     }
+    return;
   }
-  
+
   let local = getLocalOpps();
   const idx = local.findIndex(o => o.id === opp.id);
   if (idx !== -1) {
@@ -105,22 +109,25 @@ window.upsertOpportunity = async function(opp) {
 };
 
 // ─────────────────────────────────────────────
-// Delete opportunity
+// Delete opportunity via authenticated Flask endpoint
 // ─────────────────────────────────────────────
 window.deleteOpportunity = async function(id) {
-  if (window.supabaseClient) {
-    try {
-      const { error } = await window.supabaseClient
-        .from('opportunities')
-        .delete()
-        .eq('id', id);
-      if (!error) return;
-      console.warn("Supabase delete error, falling back to LocalStorage:", error);
-    } catch (e) {
-      console.warn("Supabase connection failed, falling back to LocalStorage:", e);
+  if (window.USE_SUPABASE) {
+    const headers = window.getAdminAuthHeaders
+      ? window.getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+      : { 'Content-Type': 'application/json' };
+    const res = await fetch(window.apiUrl ? window.apiUrl('/delete-opportunity') : '/delete-opportunity', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ id })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to delete opportunity (${res.status})`);
     }
+    return;
   }
-  
+
   let local = getLocalOpps();
   local = local.filter(o => o.id !== id);
   saveLocalOpps(local);

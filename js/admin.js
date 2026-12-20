@@ -1,15 +1,68 @@
-document.addEventListener('DOMContentLoaded', () => {
-  // Login Overlay Logic
+const ADMIN_TOKEN_KEY = 'ekayan_admin_token';
+
+window.getAdminAuthHeaders = function(extraHeaders = {}) {
+  const token = sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  const headers = { ...extraHeaders };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+};
+
+document.addEventListener('DOMContentLoaded', async () => {
+  // Login Overlay Logic (server-validated Bearer secret)
   const loginOverlay = document.getElementById('login-overlay');
   const btnLogin = document.getElementById('btn-login');
   const passwordInput = document.getElementById('admin-password');
   const loginError = document.getElementById('login-error');
 
-  btnLogin.addEventListener('click', () => {
-    if (passwordInput.value === 'admin123') {
-      loginOverlay.style.display = 'none';
-    } else {
+  async function verifyAdminSecret(secret) {
+    const url = window.apiUrl ? window.apiUrl('/verify-admin') : '/verify-admin';
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${secret}` }
+    });
+    return res;
+  }
+
+  const savedToken = sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  if (savedToken) {
+    try {
+      const checkRes = await verifyAdminSecret(savedToken);
+      if (checkRes.ok) {
+        loginOverlay.style.display = 'none';
+      } else {
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+      }
+    } catch (e) {}
+  }
+
+  btnLogin.addEventListener('click', async () => {
+    const secret = (passwordInput.value || '').trim();
+    if (!secret) {
+      loginError.textContent = 'Please enter the admin secret.';
       loginError.style.display = 'block';
+      return;
+    }
+    btnLogin.disabled = true;
+    try {
+      const res = await verifyAdminSecret(secret);
+      if (res.ok) {
+        sessionStorage.setItem(ADMIN_TOKEN_KEY, secret);
+        passwordInput.value = '';
+        loginError.style.display = 'none';
+        loginOverlay.style.display = 'none';
+        if (typeof renderReviewQueue === 'function') renderReviewQueue();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        loginError.textContent = errData.error || 'Incorrect admin secret.';
+        loginError.style.display = 'block';
+      }
+    } catch (e) {
+      loginError.textContent = 'Could not reach server to verify admin secret.';
+      loginError.style.display = 'block';
+    } finally {
+      btnLogin.disabled = false;
     }
   });
 

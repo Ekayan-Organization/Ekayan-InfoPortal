@@ -37,7 +37,7 @@ jobs:
       env:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-        SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
         PHONE_NUMBER_ID: ${{ secrets.PHONE_NUMBER_ID }}
         ADMIN_WAID: ${{ secrets.ADMIN_WAID }}
