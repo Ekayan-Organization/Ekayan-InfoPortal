@@ -10,6 +10,23 @@ window.getAdminAuthHeaders = function(extraHeaders = {}) {
 };
 
 document.addEventListener('DOMContentLoaded', async () => {
+  // Tab switching via addEventListener (CSP-safe, no inline onclick)
+  const tabPairs = [
+    ['tab-manage', 'manage'],
+    ['tab-review', 'review'],
+    ['tab-sources', 'sources'],
+  ];
+  tabPairs.forEach(([elId, tabName]) => {
+    const el = document.getElementById(elId);
+    if (el) {
+      el.addEventListener('click', () => {
+        if (typeof window.switchAdminTab === 'function') {
+          window.switchAdminTab(tabName);
+        }
+      });
+    }
+  });
+
   // Login Overlay Logic (server-validated Bearer secret)
   const loginOverlay = document.getElementById('login-overlay');
   const btnLogin = document.getElementById('btn-login');
