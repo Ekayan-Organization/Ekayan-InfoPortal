@@ -86,6 +86,34 @@ def _wait_for_domain(url: str, min_interval_sec: float = 1.5) -> None:
 
 
 _TRACKING_PARAMS = {"fbclid", "gclid", "ref", "source", "mc_cid", "mc_eid"}
+_SCHEMELESS_HOST_RE = re.compile(r"^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(:[0-9]{1,5})?(/.*)?$")
+
+
+def sanitize_http_url(raw_url: str) -> str:
+    """Validate and normalize an http(s) URL; reject javascript:/data:/file: and invalid schemes."""
+    if not raw_url or not isinstance(raw_url, str):
+        return ""
+    trimmed = raw_url.strip()
+    if not trimmed or trimmed == "#" or any(ch.isspace() or ch in '<>"\'`' for ch in trimmed):
+        return ""
+    has_scheme = bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", trimmed))
+    candidate = trimmed
+    if not has_scheme:
+        if not _SCHEMELESS_HOST_RE.fullmatch(trimmed):
+            return ""
+        candidate = f"https://{trimmed}"
+    try:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            return candidate
+    except Exception:
+        pass
+    return ""
+
+
+def is_safe_http_url(raw_url: str) -> bool:
+    """Return True if raw_url is a safe http:// or https:// URL (or valid scheme-less host)."""
+    return bool(sanitize_http_url(raw_url))
 
 def canonicalize_url(url: str) -> str:
     """Normalize URL for deduplication by stripping tracking params, fragments, and trailing slashes."""
@@ -500,27 +528,29 @@ def extract_opportunities(page_text: str, source_url: str, category_hint: str) -
             return []
         
         # Stamp each item with metadata
+        safe_source_url = sanitize_http_url(source_url)
         for item in items:
             item["id"] = f"ai-{uuid.uuid4().hex[:8]}"
-            item["source_url"] = source_url
+            item["source_url"] = safe_source_url or None
             item["ai_found_on"] = TODAY
             item["status"] = "pending"  # pending | approved | rejected
             # Fallback category from hint if AI left it blank
             if not item.get("category"):
                 item["category"] = category_hint or "scholarships"
-                
-            # If the extracted link is a root homepage (e.g. www.buddy4study.com), fall back to source_url
-            link = str(item.get("link") or "").strip()
-            if not link:
-                item["link"] = source_url
+
+            # Validate extracted link scheme; fall back to safe_source_url if empty, root homepage, or unsafe
+            safe_link = sanitize_http_url(str(item.get("link") or ""))
+            if not safe_link:
+                item["link"] = safe_source_url or None
             else:
-                from urllib.parse import urlparse
                 try:
-                    parsed = urlparse(link)
-                    if parsed.netloc and (parsed.path in ('', '/')) and not parsed.query and source_url:
-                        item["link"] = source_url
+                    parsed = urlparse(safe_link)
+                    if parsed.netloc and (parsed.path in ('', '/')) and not parsed.query and safe_source_url:
+                        item["link"] = safe_source_url
+                    else:
+                        item["link"] = safe_link
                 except Exception:
-                    pass
+                    item["link"] = safe_source_url or None
         
         return items
     except Exception as e:
@@ -806,6 +836,10 @@ def main(dry_run: bool = False):
                         item["needs_review"] = True
                         item["review_reason"] = reason_post
                         per_source_summary[label]["flagged_count"] += 1
+
+                    # Final URL scheme guard before saving
+                    item["source_url"] = sanitize_http_url(str(item.get("source_url") or "")) or None
+                    item["link"] = sanitize_http_url(str(item.get("link") or "")) or item["source_url"]
 
                     new_items.append(item)
                     existing_titles.add(item_title.lower().strip())

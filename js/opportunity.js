@@ -3,22 +3,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   const params = new URLSearchParams(window.location.search);
   const oppId = (params.get('id') || '').trim();
 
-  function escapeHtml(str) {
+  const escapeHtml = window.escapeHtml || function(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+      .replace(/'/g, '&#39;')
+      .replace(/`/g, '&#96;');
+  };
+  const cleanUrl = window.sanitizeHttpUrl || (u => u);
 
   function resolveLink(opp) {
-    let displayLink = opp.link || opp.source_url || '#';
+    let displayLink = cleanUrl(opp.link) || cleanUrl(opp.source_url) || '';
     try {
-      if (displayLink && displayLink !== '#') {
-        const u = new URL(displayLink.trim());
-        if ((u.pathname === '/' || u.pathname === '') && !u.search && opp.source_url) {
-          displayLink = opp.source_url.trim();
+      if (displayLink) {
+        const u = new URL(displayLink);
+        const fallbackSource = cleanUrl(opp.source_url);
+        if ((u.pathname === '/' || u.pathname === '') && !u.search && fallbackSource) {
+          displayLink = fallbackSource;
         }
       }
     } catch (e) {}

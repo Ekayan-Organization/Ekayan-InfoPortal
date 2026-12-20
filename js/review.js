@@ -72,6 +72,9 @@ async function renderReviewQueue() {
 
   container.innerHTML = '';
 
+  const esc = window.escapeHtml || (s => String(s || ''));
+  const cleanUrl = window.sanitizeHttpUrl || (u => u);
+
   items.forEach(item => {
     const card = document.createElement('div');
     card.className = 'card';
@@ -80,22 +83,26 @@ async function renderReviewQueue() {
     const deadline = item.deadline
       ? new Date(item.deadline).toLocaleDateString('en-GB')
       : 'Not specified';
+    const safeSourceUrl = cleanUrl(item.source_url);
+    const sourceHtml = safeSourceUrl
+      ? `<a href="${esc(safeSourceUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color);">${esc(safeSourceUrl)}</a>`
+      : `<span>${esc(item.source_url || 'N/A')}</span>`;
 
     card.innerHTML = `
       <div class="card-header">
-        <span class="card-category">${item.category || 'unknown'}</span>
-        <span class="card-deadline">📅 ${deadline}</span>
+        <span class="card-category">${esc(item.category || 'unknown')}</span>
+        <span class="card-deadline">📅 ${esc(deadline)}</span>
       </div>
-      <h3 class="card-title" style="margin-bottom:0.3rem;">${item.title}</h3>
-      <div class="card-org">${item.organization || 'Unknown org'}</div>
-      <p class="card-desc">${item.description}</p>
+      <h3 class="card-title" style="margin-bottom:0.3rem;">${esc(item.title || '')}</h3>
+      <div class="card-org">${esc(item.organization || 'Unknown org')}</div>
+      <p class="card-desc">${esc(item.description || '')}</p>
       <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:1rem;">
-        🔗 Source: <a href="${item.source_url}" target="_blank" style="color:var(--primary-color);">${item.source_url}</a>
-        &nbsp;|&nbsp; Found on: ${item.ai_found_on}
+        🔗 Source: ${sourceHtml}
+        &nbsp;|&nbsp; Found on: ${esc(item.ai_found_on || 'N/A')}
       </div>
       <div class="card-footer" style="gap:10px;">
-        <button class="btn btn-primary btn-approve" data-id="${item.id}" style="flex:1;">✅ Approve — Publish Live</button>
-        <button class="btn btn-danger btn-reject" data-id="${item.id}" style="flex:1;">❌ Reject</button>
+        <button class="btn btn-primary btn-approve" data-id="${esc(item.id || '')}" style="flex:1;">✅ Approve — Publish Live</button>
+        <button class="btn btn-danger btn-reject" data-id="${esc(item.id || '')}" style="flex:1;">❌ Reject</button>
       </div>
     `;
 

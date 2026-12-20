@@ -473,13 +473,23 @@ class TestPhase2SupabaseRLSAndAdminEndpoints(unittest.TestCase):
     def test_upsert_and_sync_validation_rejects_bad_inputs_and_whitelists_fields(self):
         headers = {"Authorization": f"Bearer {self.VALID_SECRET}"}
         with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
-            # Bad link scheme
-            r = self.client.post(
-                "/upsert-opportunity",
-                headers=headers,
-                json={"id": "opp-1", "title": "Test", "category": "jobs", "link": "javascript:alert(1)"},
-            )
-            self.assertEqual(r.status_code, 400)
+            # Bad link schemes on /upsert-opportunity (javascript: and data:)
+            for bad_link in ("javascript:alert(1)", "data:text/html,<script>alert(1)</script>"):
+                r = self.client.post(
+                    "/upsert-opportunity",
+                    headers=headers,
+                    json={"id": "opp-1", "title": "Test", "category": "jobs", "link": bad_link},
+                )
+                self.assertEqual(r.status_code, 400)
+
+            # Bad link schemes on /sync-pending
+            for bad_link in ("javascript:alert(1)", "data:text/html,<script>alert(1)</script>"):
+                r = self.client.post(
+                    "/sync-pending",
+                    headers=headers,
+                    json={"items": [{"id": "opp-1", "title": "Test", "category": "jobs", "link": bad_link}]},
+                )
+                self.assertEqual(r.status_code, 400)
 
             # Bad status
             r = self.client.post(
@@ -668,6 +678,75 @@ class TestPhase4WebhookAndOrigins(unittest.TestCase):
 
         import telegram_notify
         self.assertEqual(telegram_notify.PORTAL_BASE_URL, "https://ekayan-info-portal-pi.vercel.app")
+
+
+class TestPhase3XSSAndUrlSanitization(unittest.TestCase):
+    def test_scraper_sanitize_http_url_payloads(self):
+        for bad in (
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox(1)",
+            "http://example.com/<script>",
+            "not a valid host",
+        ):
+            self.assertEqual(scraper.sanitize_http_url(bad), "")
+            self.assertFalse(scraper.is_safe_http_url(bad))
+
+        self.assertEqual(scraper.sanitize_http_url("erp.awesindia.edu.in"), "https://erp.awesindia.edu.in")
+        self.assertEqual(scraper.sanitize_http_url("https://example.org/apply?id=1"), "https://example.org/apply?id=1")
+        self.assertEqual(scraper.sanitize_http_url("http://example.org/path"), "http://example.org/path")
+
+    def test_js_escape_html_and_sanitize_url_with_real_payloads(self):
+        import shutil, subprocess
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_script = r"""
+const fs = require('fs');
+const path = require('path');
+global.window = { location: { hostname: 'ekayan-info-portal-pi.vercel.app' }, supabase: null };
+const code = fs.readFileSync(path.join(process.cwd(), 'js', 'config.js'), 'utf8');
+eval(code);
+
+const xss1 = '<img src=x onerror=alert(1)>';
+const xss2 = '"><script>';
+const badUrl = 'javascript:alert(1)';
+const idWithQuote = 'opp-1" onclick="alert(1)';
+
+const e1 = window.escapeHtml(xss1);
+const e2 = window.escapeHtml(xss2);
+const eId = window.escapeHtml(idWithQuote);
+if (e1.includes('<') || e1.includes('>')) throw new Error('xss1 not escaped: ' + e1);
+if (e2.includes('"') || e2.includes('<')) throw new Error('xss2 not escaped: ' + e2);
+if (eId.includes('"')) throw new Error('quote in id not escaped: ' + eId);
+
+if (window.sanitizeHttpUrl(badUrl) !== '') throw new Error('javascript: url not blocked');
+if (window.sanitizeHttpUrl('data:text/html,<script>') !== '') throw new Error('data: url not blocked');
+if (window.sanitizeHttpUrl('erp.awesindia.edu.in') !== 'https://erp.awesindia.edu.in/') {
+  throw new Error('schemeless host normalization failed: ' + window.sanitizeHttpUrl('erp.awesindia.edu.in'));
+}
+if (window.sanitizeHttpUrl('https://example.org/form') !== 'https://example.org/form') {
+  throw new Error('https url failed');
+}
+console.log('NODE_XSS_OK');
+"""
+            res = subprocess.run(
+                [node_bin, "-e", js_script],
+                cwd=os.path.dirname(os.path.dirname(__file__)),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("NODE_XSS_OK", res.stdout)
+
+    def test_target_blank_links_have_noopener_noreferrer(self):
+        repo_root = os.path.dirname(os.path.dirname(__file__))
+        for fname in ("portal.js", "opportunity.js", "review.js", "sources.js", "admin.js"):
+            with open(os.path.join(repo_root, "js", fname), encoding="utf-8") as f:
+                content = f.read()
+            if 'target="_blank"' in content:
+                self.assertIn('rel="noopener noreferrer"', content, f"Missing rel=noopener noreferrer in {fname}")
 
 
 if __name__ == "__main__":

@@ -81,12 +81,15 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       // Resolve link to source_url fallback if it's a generic root URL
-      let displayLink = opp.link || opp.source_url || '#';
+      const esc = window.escapeHtml || (s => String(s || ''));
+      const cleanUrl = window.sanitizeHttpUrl || (u => u);
+      let displayLink = cleanUrl(opp.link) || cleanUrl(opp.source_url) || '';
       try {
-        if (displayLink && displayLink !== '#') {
-          const u = new URL(displayLink.trim());
-          if ((u.pathname === '/' || u.pathname === '') && !u.search && opp.source_url) {
-            displayLink = opp.source_url.trim();
+        if (displayLink) {
+          const u = new URL(displayLink);
+          const fallbackSource = cleanUrl(opp.source_url);
+          if ((u.pathname === '/' || u.pathname === '') && !u.search && fallbackSource) {
+            displayLink = fallbackSource;
           }
         }
       } catch (e) {}
@@ -94,8 +97,8 @@ document.addEventListener('DOMContentLoaded', () => {
       // Get source name from URL
       let sourceName = 'Official Website';
       try {
-        if (displayLink && displayLink !== '#') {
-          const u = new URL(displayLink.trim());
+        if (displayLink) {
+          const u = new URL(displayLink);
           let host = u.hostname.replace('www.', '');
           if (host.includes('buddy4study.com')) sourceName = 'Buddy4Study';
           else if (host.includes('shiksha.com')) sourceName = 'Shiksha';
@@ -106,23 +109,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const rawDesc = opp.description || '';
       const shortDesc = rawDesc.length > 200 ? `${rawDesc.slice(0, 197)}...` : rawDesc;
-      const detailUrl = `opportunity.html?id=${encodeURIComponent(opp.id)}`;
+      const detailUrl = `opportunity.html?id=${encodeURIComponent(opp.id || '')}`;
 
       const card = document.createElement('div');
       card.className = 'card';
       card.innerHTML = `
         <div class="card-header">
-          <span class="card-category">${opp.category}</span>
-          <span class="card-deadline ${deadlineClass}">
-            ${deadlineText}
+          <span class="card-category">${esc(opp.category || '')}</span>
+          <span class="card-deadline ${esc(deadlineClass)}">
+            ${esc(deadlineText)}
           </span>
         </div>
-        <h3 class="card-title">${opp.title}</h3>
-        <div class="card-org">${opp.organization}</div>
-        <p class="card-desc">${shortDesc}</p>
+        <h3 class="card-title">${esc(opp.title || '')}</h3>
+        <div class="card-org">${esc(opp.organization || '')}</div>
+        <p class="card-desc">${esc(shortDesc)}</p>
         <div class="card-footer">
-          <span class="card-source" title="${displayLink}">Source: ${sourceName}</span>
-          <a href="${detailUrl}" class="btn btn-primary">View Details →</a>
+          <span class="card-source" title="${esc(displayLink)}">Source: ${esc(sourceName)}</span>
+          <a href="${esc(detailUrl)}" class="btn btn-primary">View Details →</a>
         </div>
       `;
       grid.appendChild(card);

@@ -23,3 +23,38 @@ window.API_BASE_URL = API_BASE_URL;
 window.apiUrl = function(path) {
   return `${API_BASE_URL}${path}`;
 };
+
+// Shared XSS escaping & URL scheme sanitization helpers
+window.escapeHtml = function(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/`/g, '&#96;');
+};
+
+window.sanitizeHttpUrl = function(rawUrl) {
+  if (rawUrl == null) return '';
+  const trimmed = String(rawUrl).trim();
+  if (!trimmed || trimmed === '#' || /\s/.test(trimmed)) return '';
+
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  let candidate = trimmed;
+  if (!hasExplicitScheme) {
+    // Only normalize scheme-less values that look like a real hostname (e.g. erp.awesindia.edu.in)
+    if (!/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(:[0-9]{1,5})?(\/.*)?$/.test(trimmed)) {
+      return '';
+    }
+    candidate = `https://${trimmed}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.href;
+    }
+  } catch (e) {}
+  return '';
+};

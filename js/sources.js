@@ -65,25 +65,32 @@ async function loadSources() {
       return;
     }
     
+    const esc = window.escapeHtml || (s => String(s || ''));
+    const cleanUrl = window.sanitizeHttpUrl || (u => u);
+
     tableBody.innerHTML = '';
     sources.forEach(src => {
       const tr = document.createElement('tr');
       
       const typeLabel = src.type === 'sitemap' ? '📄 Sitemap' : (src.type === 'category_page' ? '📁 Category Page' : '🔗 Direct Link');
       const keywords = src.link_filter_keywords ? src.link_filter_keywords.join(', ') : 'None';
+      const safeSrcUrl = cleanUrl(src.url);
+      const srcLinkHtml = safeSrcUrl
+        ? `<a href="${esc(safeSrcUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color);">${esc(safeSrcUrl)}</a>`
+        : `<span>${esc(src.url || '')}</span>`;
       
       tr.innerHTML = `
         <td>
-          <strong>${src.label}</strong>
+          <strong>${esc(src.label || '')}</strong>
           <div style="font-size:0.8rem; color:var(--text-secondary); word-break:break-all; margin-top:2px;">
-            <a href="${src.url}" target="_blank" style="color:var(--primary-color);">${src.url}</a>
+            ${srcLinkHtml}
           </div>
         </td>
-        <td><span class="card-category" style="padding: 2px 8px; font-size: 0.8rem; text-transform: capitalize;">${src.category_hint || 'scholarships'}</span></td>
-        <td><span style="font-size:0.85rem;">${typeLabel}</span></td>
-        <td><code style="font-size:0.8rem; background:rgba(255,255,255,0.05); padding:2px 4px; border-radius:4px;">${keywords}</code></td>
+        <td><span class="card-category" style="padding: 2px 8px; font-size: 0.8rem; text-transform: capitalize;">${esc(src.category_hint || 'scholarships')}</span></td>
+        <td><span style="font-size:0.85rem;">${esc(typeLabel)}</span></td>
+        <td><code style="font-size:0.8rem; background:rgba(255,255,255,0.05); padding:2px 4px; border-radius:4px;">${esc(keywords)}</code></td>
         <td>
-          <button class="btn btn-danger btn-sm btn-delete-src" data-url="${src.url}" style="padding: 5px 10px; font-size: 0.8rem;">🗑️ Remove</button>
+          <button class="btn btn-danger btn-sm btn-delete-src" data-url="${esc(src.url || '')}" style="padding: 5px 10px; font-size: 0.8rem;">🗑️ Remove</button>
         </td>
       `;
       tableBody.appendChild(tr);
@@ -143,13 +150,22 @@ async function testSourceUrl() {
       
       const typeText = result.type === 'sitemap' ? 'XML Sitemap Index' : 'HTML Category Listing Page';
       
+      const esc = window.escapeHtml || (s => String(s || ''));
+      const cleanUrl = window.sanitizeHttpUrl || (u => u);
+
       if (result.count > 0) {
-        const urlsHtml = result.discovered_urls.map(u => `<li style="margin-bottom:4px; word-break:break-all;"><a href="${u}" target="_blank" style="color:var(--primary-color);">${u}</a></li>`).join('');
+        const urlsHtml = (result.discovered_urls || []).map(u => {
+          const safeU = cleanUrl(u);
+          const linkEl = safeU
+            ? `<a href="${esc(safeU)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color);">${esc(safeU)}</a>`
+            : `<span>${esc(u)}</span>`;
+          return `<li style="margin-bottom:4px; word-break:break-all;">${linkEl}</li>`;
+        }).join('');
         testResultsDiv.innerHTML = `
           <div style="border-left: 4px solid var(--success); padding-left: 10px; margin-bottom: 10px;">
             <p style="color:var(--success); font-weight:bold; margin-bottom:4px;">✅ Compatibility Pass!</p>
-            <p style="font-size:0.9rem; margin-bottom:8px;">Detected: <strong>${typeText}</strong></p>
-            <p style="font-size:0.9rem; margin-bottom:4px;">Found <strong>${result.count}</strong> sample pages to scan:</p>
+            <p style="font-size:0.9rem; margin-bottom:8px;">Detected: <strong>${esc(typeText)}</strong></p>
+            <p style="font-size:0.9rem; margin-bottom:4px;">Found <strong>${Number(result.count) || 0}</strong> sample pages to scan:</p>
             <ul style="font-size:0.85rem; padding-left:20px; color:var(--text-secondary);">
               ${urlsHtml}
             </ul>
@@ -179,7 +195,7 @@ async function testSourceUrl() {
       testResultsDiv.innerHTML = `
         <div style="border-left: 4px solid var(--danger); padding-left: 10px;">
           <p style="color:var(--danger); font-weight:bold; margin-bottom:4px;">❌ Analysis Failed</p>
-          <p style="font-size:0.9rem; color:var(--text-secondary);">${result.error || 'Connection timed out or failed.'}</p>
+          <p style="font-size:0.9rem; color:var(--text-secondary);">${esc(result.error || 'Connection timed out or failed.')}</p>
         </div>
       `;
       document.getElementById('save-source-config').style.display = 'none';

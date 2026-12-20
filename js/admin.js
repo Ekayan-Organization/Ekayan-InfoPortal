@@ -101,22 +101,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       const today = new Date().toISOString().split('T')[0];
       const isExpired = opp.deadline && opp.deadline < today;
       
+      const esc = window.escapeHtml || (s => String(s || ''));
       const tr = document.createElement('tr');
       if (isExpired) tr.style.opacity = '0.5';
       
       tr.innerHTML = `
         <td>
-          <strong>${opp.title}</strong><br>
-          <span style="font-size:0.8rem; color:var(--text-secondary)">${opp.organization}</span>
+          <strong>${esc(opp.title || '')}</strong><br>
+          <span style="font-size:0.8rem; color:var(--text-secondary)">${esc(opp.organization || '')}</span>
         </td>
-        <td><span class="card-category">${opp.category}</span></td>
+        <td><span class="card-category">${esc(opp.category || '')}</span></td>
         <td>
-          ${opp.deadline ? new Date(opp.deadline).toLocaleDateString('en-GB') : 'N/A'}
+          ${opp.deadline ? esc(new Date(opp.deadline).toLocaleDateString('en-GB')) : 'N/A'}
           ${isExpired ? '<br><span style="color:var(--danger);font-size:0.75rem;">Expired</span>' : ''}
         </td>
         <td class="action-btns">
-          <button class="btn btn-secondary btn-edit" data-id="${opp.id}" style="padding:0.3rem 0.6rem; font-size:0.8rem;">Edit</button>
-          <button class="btn btn-danger btn-delete" data-id="${opp.id}" style="padding:0.3rem 0.6rem; font-size:0.8rem;">Delete</button>
+          <button class="btn btn-secondary btn-edit" data-id="${esc(opp.id || '')}" style="padding:0.3rem 0.6rem; font-size:0.8rem;">Edit</button>
+          <button class="btn btn-danger btn-delete" data-id="${esc(opp.id || '')}" style="padding:0.3rem 0.6rem; font-size:0.8rem;">Delete</button>
         </td>
       `;
       tableBody.appendChild(tr);
