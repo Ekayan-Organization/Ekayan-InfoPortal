@@ -21,15 +21,31 @@ load_dotenv()
 
 WHATSAPP_TOKEN   = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID  = os.getenv("PHONE_NUMBER_ID", "")
+def get_admin_phone_numbers() -> list:
+    """Return digits-only admin phone numbers from ADMIN_PHONE_NUMBERS and ADMIN_WAID."""
+    import re
+    numbers = []
+    for env_name in ("ADMIN_PHONE_NUMBERS", "ADMIN_WAID"):
+        raw = os.getenv(env_name, "")
+        for part in raw.split(","):
+            cleaned = re.sub(r"\D", "", part)
+            if cleaned and cleaned not in numbers:
+                numbers.append(cleaned)
+    return numbers
+
+
 ADMIN_WAID       = os.getenv("ADMIN_WAID", "")
-ADMIN_WAIDS      = [w.strip().lstrip("+") for w in ADMIN_WAID.split(",") if w.strip()]
+ADMIN_WAIDS      = get_admin_phone_numbers()
 STUDENT_GROUP_ID = os.getenv("STUDENT_GROUP_ID", "")
 WHATSAPP_ENABLED = os.getenv("WHATSAPP_ENABLED", "false").lower() == "true"
 
 print(f"[DEBUG WA Config] WHATSAPP_ENABLED={WHATSAPP_ENABLED}")
 print(f"[DEBUG WA Config] WHATSAPP_TOKEN length={len(WHATSAPP_TOKEN) if WHATSAPP_TOKEN else 0}")
 print(f"[DEBUG WA Config] PHONE_NUMBER_ID={PHONE_NUMBER_ID[:4] if PHONE_NUMBER_ID else 'empty'}...")
-print(f"[DEBUG WA Config] ADMIN_WAID={ADMIN_WAID[:4] if ADMIN_WAID else 'empty'}...")
+if not ADMIN_WAIDS:
+    print("[WA Config] WARNING: Admin phone allowlist is empty; all incoming WhatsApp admin commands will be ignored.")
+else:
+    print(f"[WA Config] Admin allowlist configured ({len(ADMIN_WAIDS)} number(s)).")
 
 
 META_API_URL = f"https://graph.facebook.com/v19.0/{PHONE_NUMBER_ID}/messages"
@@ -427,12 +443,15 @@ def handle_incoming_whatsapp_message(payload: dict):
             return
             
         message = messages[0]
-        from_number = (message.get("from") or "").strip().lstrip("+")
+        import re
+        from_number = re.sub(r"\D", "", str(message.get("from") or ""))
         msg_type = message.get("type")
         
         # We only care about text messages from authorized Admins
-        if msg_type != "text" or from_number not in ADMIN_WAIDS:
-            print(f"[WA Bot] Ignored message from unauthorized number: {from_number}")
+        allowed_admins = get_admin_phone_numbers()
+        if msg_type != "text" or not allowed_admins or from_number not in allowed_admins:
+            masked = f"***{from_number[-4:]}" if len(from_number) >= 4 else "***"
+            print(f"[WA Bot] Ignored message from unauthorized number: {masked}")
             return
             
         text = message.get("text", {}).get("body", "").strip()

@@ -146,7 +146,7 @@ class TestWhatsAppAndBackupRestore(unittest.TestCase):
             "link": "https://ad-heavy-blog.example/mahadbt"
         }
         card = telegram_notify.format_opportunity_card(opp)
-        self.assertIn("https://ekayan-info-portal.vercel.app/opportunity.html?id=ai-test123", card)
+        self.assertIn("https://ekayan-info-portal-pi.vercel.app/opportunity.html?id=ai-test123", card)
         self.assertNotIn("https://ad-heavy-blog.example/mahadbt", card)
 
     def test_sync_pending_review_sorts_maharashtra_and_pune_first(self):
@@ -314,26 +314,26 @@ class TestPhase1ServerSecurity(unittest.TestCase):
             for _ in range(5):
                 r = self.client.post(
                     "/verify-admin",
-                    headers={"Authorization": "Bearer wrong-secret", "Origin": "https://ekayan-info-portal.vercel.app"},
+                    headers={"Authorization": "Bearer wrong-secret", "Origin": "https://ekayan-info-portal-pi.vercel.app"},
                 )
                 self.assertEqual(r.status_code, 401)
-                self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+                self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal-pi.vercel.app")
 
             r6 = self.client.post(
                 "/verify-admin",
-                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal.vercel.app"},
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal-pi.vercel.app"},
             )
             self.assertEqual(r6.status_code, 429)
-            self.assertEqual(r6.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+            self.assertEqual(r6.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal-pi.vercel.app")
             self.assertIsNone(r6.headers.get("Access-Control-Allow-Credentials"))
 
     def test_cors_allowlist_and_vary_origin(self):
         with patch.dict(os.environ, {"ADMIN_SECRET": self.VALID_SECRET}):
             r_ok = self.client.post(
                 "/verify-admin",
-                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal.vercel.app"},
+                headers={"Authorization": f"Bearer {self.VALID_SECRET}", "Origin": "https://ekayan-info-portal-pi.vercel.app"},
             )
-            self.assertEqual(r_ok.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal.vercel.app")
+            self.assertEqual(r_ok.headers.get("Access-Control-Allow-Origin"), "https://ekayan-info-portal-pi.vercel.app")
             self.assertEqual(r_ok.headers.get("Vary"), "Origin")
             self.assertIsNone(r_ok.headers.get("Access-Control-Allow-Credentials"))
 
@@ -533,6 +533,141 @@ class TestPhase2SupabaseRLSAndAdminEndpoints(unittest.TestCase):
                  patch.object(server.db, "update_opportunity_fields", return_value=None):
                 r = self.client.post("/approve-opportunity", headers=headers, json={"id": "opp-2"})
                 self.assertEqual(r.status_code, 500)
+
+
+class TestPhase4WebhookAndOrigins(unittest.TestCase):
+    APP_SECRET = "meta_app_secret_for_unit_tests_123456"
+
+    def setUp(self):
+        self.client = server.app.test_client()
+        with server.seen_message_ids_lock:
+            server.in_memory_seen_ids.clear()
+
+    def _sign(self, raw_bytes: bytes, secret: str = None) -> str:
+        import hashlib, hmac
+        s = secret if secret is not None else self.APP_SECRET
+        return "sha256=" + hmac.new(s.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
+
+    def test_meta_app_secret_missing_fails_loudly(self):
+        with patch.dict(os.environ, {"META_APP_SECRET": ""}):
+            with self.assertRaises(RuntimeError):
+                server.get_meta_app_secret()
+
+    def test_webhook_post_missing_or_invalid_signature_returns_403(self):
+        raw = b'{"entry":[]}'
+        with patch.dict(os.environ, {"META_APP_SECRET": self.APP_SECRET}), \
+             patch.object(server, "safe_handle_message") as mock_handle:
+            r_missing = self.client.post("/webhook", data=raw, content_type="application/json")
+            self.assertEqual(r_missing.status_code, 403)
+            mock_handle.assert_not_called()
+
+            r_bad = self.client.post(
+                "/webhook",
+                data=raw,
+                content_type="application/json",
+                headers={"X-Hub-Signature-256": "sha256=deadbeef"},
+            )
+            self.assertEqual(r_bad.status_code, 403)
+            mock_handle.assert_not_called()
+
+    def test_webhook_post_valid_signature_returns_200(self):
+        raw = b'{"entry":[]}'
+        sig = self._sign(raw)
+        with patch.dict(os.environ, {"META_APP_SECRET": self.APP_SECRET}), \
+             patch.object(server, "safe_handle_message") as mock_handle:
+            r_ok = self.client.post(
+                "/webhook",
+                data=raw,
+                content_type="application/json",
+                headers={"X-Hub-Signature-256": sig},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            mock_handle.assert_called_once()
+
+    def test_webhook_post_valid_signature_non_allowlisted_sender_returns_200_and_executes_nothing(self):
+        import json
+        payload = {
+            "entry": [{"changes": [{"value": {"messages": [{"id": "wamid.unauth1", "from": "+91 11111-11111", "type": "text", "text": {"body": "APPROVE 1"}}]}}]}]
+        }
+        raw = json.dumps(payload).encode("utf-8")
+        sig = self._sign(raw)
+        with patch.dict(os.environ, {"META_APP_SECRET": self.APP_SECRET, "ADMIN_PHONE_NUMBERS": "+91 99113-40423", "ADMIN_WAID": ""}), \
+             patch.object(server.db, "get_bot_state", return_value={"seen_message_ids": []}), \
+             patch.object(server.db, "save_bot_state", return_value=True), \
+             patch.object(whatsapp_notify, "process_admin_decision") as mock_decision, \
+             patch.object(whatsapp_notify, "send_pending_list_to_admin") as mock_list:
+            # Run background thread synchronously so we can assert nothing executed
+            with patch.object(server.threading, "Thread", side_effect=lambda target, args: type("SyncThread", (), {"daemon": True, "start": lambda s: target(*args)})()):
+                r = self.client.post(
+                    "/webhook",
+                    data=raw,
+                    content_type="application/json",
+                    headers={"X-Hub-Signature-256": sig},
+                )
+            self.assertEqual(r.status_code, 200)
+            mock_decision.assert_not_called()
+            mock_list.assert_not_called()
+
+    def test_admin_phone_numbers_allowlist(self):
+        payload_unauth = {
+            "entry": [{"changes": [{"value": {"messages": [{"id": "m1", "from": "+911111111111", "type": "text", "text": {"body": "LIST"}}]}}]}]
+        }
+        payload_auth = {
+            "entry": [{"changes": [{"value": {"messages": [{"id": "m2", "from": "+919911340423", "type": "text", "text": {"body": "LIST"}}]}}]}]
+        }
+        with patch.dict(os.environ, {"ADMIN_PHONE_NUMBERS": "919911340423", "ADMIN_WAID": ""}), \
+             patch.object(whatsapp_notify, "send_pending_list_to_admin") as mock_list:
+            whatsapp_notify.handle_incoming_whatsapp_message(payload_unauth)
+            mock_list.assert_not_called()
+
+            whatsapp_notify.handle_incoming_whatsapp_message(payload_auth)
+            mock_list.assert_called_once_with(reply_to="919911340423")
+
+        with patch.dict(os.environ, {"ADMIN_PHONE_NUMBERS": "", "ADMIN_WAID": ""}), \
+             patch.object(whatsapp_notify, "send_pending_list_to_admin") as mock_list:
+            whatsapp_notify.handle_incoming_whatsapp_message(payload_auth)
+            mock_list.assert_not_called()
+
+    def test_duplicate_message_id_ignored(self):
+        body = {
+            "entry": [{"changes": [{"value": {"messages": [{"id": "wamid.dup123", "from": "919911340423", "type": "text", "text": {"body": "LIST"}}]}}]}]
+        }
+        with patch.object(server.db, "get_bot_state", return_value={"seen_message_ids": []}), \
+             patch.object(server.db, "save_bot_state", return_value=True), \
+             patch.object(whatsapp_notify, "handle_incoming_whatsapp_message") as mock_wa:
+            server.safe_handle_message(body)
+            server.safe_handle_message(body)
+            mock_wa.assert_called_once()
+
+    def test_batch_webhook_processes_all_messages_and_deduplicates(self):
+        body = {
+            "entry": [
+                {"changes": [{"value": {"messages": [
+                    {"id": "wamid.b1", "from": "919911340423", "type": "text", "text": {"body": "LIST"}},
+                    {"id": "wamid.b2", "from": "919911340423", "type": "text", "text": {"body": "LIST"}},
+                ]}}]},
+                {"changes": [{"value": {"messages": [
+                    {"id": "wamid.b2", "from": "919911340423", "type": "text", "text": {"body": "LIST"}},
+                    {"id": "wamid.b3", "from": "919911340423", "type": "text", "text": {"body": "LIST"}},
+                ]}}]},
+            ]
+        }
+        with patch.object(server.db, "get_bot_state", return_value={"seen_message_ids": []}), \
+             patch.object(server.db, "save_bot_state", return_value=True), \
+             patch.object(whatsapp_notify, "handle_incoming_whatsapp_message") as mock_wa:
+            server.safe_handle_message(body)
+            self.assertEqual(mock_wa.call_count, 3)
+
+    def test_old_vercel_origin_removed_and_telegram_portal_url_updated(self):
+        with patch.dict(os.environ, {"ADMIN_SECRET": "test_admin_secret_at_least_24_chars_long"}):
+            r_old = self.client.post(
+                "/verify-admin",
+                headers={"Authorization": "Bearer test_admin_secret_at_least_24_chars_long", "Origin": "https://ekayan-info-portal.vercel.app"},
+            )
+            self.assertIsNone(r_old.headers.get("Access-Control-Allow-Origin"))
+
+        import telegram_notify
+        self.assertEqual(telegram_notify.PORTAL_BASE_URL, "https://ekayan-info-portal-pi.vercel.app")
 
 
 if __name__ == "__main__":

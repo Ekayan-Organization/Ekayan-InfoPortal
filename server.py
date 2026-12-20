@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import hmac
+import hashlib
 import time
 import socket
 import ipaddress
@@ -50,14 +51,35 @@ def get_webhook_verify_token() -> str:
         raise RuntimeError("WEBHOOK_VERIFY_TOKEN must be set.")
     return token
 
+def get_meta_app_secret() -> str:
+    """Return configured META_APP_SECRET; fail loudly if missing."""
+    secret = os.environ.get("META_APP_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("META_APP_SECRET must be set.")
+    return secret
+
+def verify_meta_signature(raw_body: bytes, signature_header: str, app_secret: str) -> bool:
+    """Verify Meta X-Hub-Signature-256 header against raw request body using hmac.compare_digest."""
+    if not app_secret or not signature_header:
+        return False
+    sig = signature_header.strip()
+    if not sig.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(
+        app_secret.encode("utf-8"),
+        raw_body or b"",
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8"))
+
 # Fail loudly at startup if required env vars are missing/invalid (unless explicitly skipped in unit test import)
 if os.environ.get("EKAYAN_SKIP_STARTUP_ENV_CHECK", "false").lower() != "true":
     get_admin_secret()
     get_webhook_verify_token()
+    get_meta_app_secret()
     db.get_supabase_config()
 
 DEFAULT_ALLOWED_ORIGINS = {
-    "https://ekayan-info-portal.vercel.app",
     "https://ekayan-info-portal-pi.vercel.app",
     "https://ekayan-infoportal-2.onrender.com",
 }
@@ -315,63 +337,68 @@ in_memory_seen_ids = set()
 def safe_handle_message(body):
     global in_memory_seen_ids
     try:
-        # Check if it has a message
-        entry = body.get("entry", [])
-        if not entry:
-            return
-        changes = entry[0].get("changes", [])
-        if not changes:
-            return
-        value = changes[0].get("value", {})
-        messages = value.get("messages", [])
-        if not messages:
-            return
-            
-        message = messages[0]
-        message_id = message.get("id")
-        if not message_id:
-            return
-            
-        # Deduplicate using an in-memory lock first
-        with seen_message_ids_lock:
-            if message_id in in_memory_seen_ids:
-                print(f"[Server] ⏭ Duplicate message ID {message_id} ignored (in-memory lock).")
-                return
-            in_memory_seen_ids.add(message_id)
-            if len(in_memory_seen_ids) > 1000:
-                in_memory_seen_ids = set(list(in_memory_seen_ids)[-500:])
-
-        # Check if already processed in database (persistent backup)
-        state = db.get_bot_state()
-        seen_ids = state.get("seen_message_ids", [])
-        if not isinstance(seen_ids, list):
-            seen_ids = []
-            
-        if message_id in seen_ids:
-            print(f"[Server] ⏭ Duplicate message ID {message_id} ignored (DB check).")
-            return
-            
-        # Mark this message ID as seen in database
-        seen_ids = ([message_id] + seen_ids)[:100]
-        state["seen_message_ids"] = seen_ids
-        db.save_bot_state(state)
-        
-        # Now process
         from whatsapp_notify import handle_incoming_whatsapp_message
-        handle_incoming_whatsapp_message(body)
+        entries = body.get("entry") or []
+        for entry in entries:
+            changes = (entry or {}).get("changes") or []
+            for change in changes:
+                value = (change or {}).get("value") or {}
+                messages = value.get("messages") or []
+                for message in messages:
+                    message_id = (message or {}).get("id")
+                    if not message_id:
+                        continue
+
+                    # Mark in-memory under lock before any Supabase call
+                    with seen_message_ids_lock:
+                        if message_id in in_memory_seen_ids:
+                            print(f"[Server] ⏭ Duplicate message ID {message_id} ignored (in-memory lock).")
+                            continue
+                        in_memory_seen_ids.add(message_id)
+                        if len(in_memory_seen_ids) > 1000:
+                            in_memory_seen_ids = set(list(in_memory_seen_ids)[-500:])
+
+                    # Check if already processed in database (persistent backup)
+                    state = db.get_bot_state()
+                    seen_ids = state.get("seen_message_ids", [])
+                    if not isinstance(seen_ids, list):
+                        seen_ids = []
+
+                    if message_id in seen_ids:
+                        print(f"[Server] ⏭ Duplicate message ID {message_id} ignored (DB check).")
+                        continue
+
+                    # Mark this message ID as seen in database
+                    seen_ids = ([message_id] + seen_ids)[:100]
+                    state["seen_message_ids"] = seen_ids
+                    db.save_bot_state(state)
+
+                    single_payload = {"entry": [{"changes": [{"value": {"messages": [message]}}]}]}
+                    handle_incoming_whatsapp_message(single_payload)
     except Exception as e:
         print(f"[Server] ⚠ Error in background webhook processing: {e}")
 
 @app.route('/webhook', methods=['POST'])
 def receive_webhook():
-    """Handle incoming message webhook from Meta."""
+    """Handle incoming message webhook from Meta after verifying X-Hub-Signature-256."""
+    raw_body = request.get_data(cache=True)
+    sig_header = request.headers.get("X-Hub-Signature-256", "")
+    try:
+        app_secret = get_meta_app_secret()
+    except RuntimeError:
+        return jsonify({"error": "Webhook signature verification misconfigured"}), 500
+
+    if not verify_meta_signature(raw_body, sig_header, app_secret):
+        print("[Server] ❌ Webhook POST rejected: missing or invalid X-Hub-Signature-256")
+        return jsonify({"error": "Invalid signature"}), 403
+
     body = request.get_json(force=True, silent=True) or {}
-    
+
     # Return 200 OK instantly to Meta, process message in background
     thread = threading.Thread(target=safe_handle_message, args=(body,))
     thread.daemon = True
     thread.start()
-    
+
     return jsonify({"status": "ok"}), 200
 
 @app.route('/run-scraper', methods=['POST'])

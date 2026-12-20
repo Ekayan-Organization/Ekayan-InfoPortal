@@ -9,7 +9,7 @@ load_dotenv()
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "")
 TELEGRAM_ADMIN_CHAT_ID = os.getenv("TELEGRAM_ADMIN_CHAT_ID", "")
-PORTAL_BASE_URL = os.getenv("PORTAL_BASE_URL", "https://ekayan-info-portal.vercel.app").rstrip("/")
+PORTAL_BASE_URL = os.getenv("PORTAL_BASE_URL", "https://ekayan-info-portal-pi.vercel.app").rstrip("/")
 
 def send_telegram_message(text_message: str, parse_mode: str = "HTML") -> bool:
     """Sends a message to the Telegram channel using the Bot API."""
