@@ -58,6 +58,7 @@ if os.environ.get("EKAYAN_SKIP_STARTUP_ENV_CHECK", "false").lower() != "true":
 
 DEFAULT_ALLOWED_ORIGINS = {
     "https://ekayan-info-portal.vercel.app",
+    "https://ekayan-info-portal-pi.vercel.app",
     "https://ekayan-infoportal-2.onrender.com",
 }
 
