@@ -88,12 +88,16 @@ async function renderReviewQueue() {
       ? `<a href="${esc(safeSourceUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary-color);">${esc(safeSourceUrl)}</a>`
       : `<span>${esc(item.source_url || 'N/A')}</span>`;
 
+    const verifyBadge = item.needs_review
+      ? ' <span style="background:rgba(255,159,67,0.2);color:#ff9f43;border:1px solid rgba(255,159,67,0.4);border-radius:6px;padding:2px 8px;font-size:0.75rem;vertical-align:middle;">⚠️ Verify Link</span>'
+      : '';
+
     card.innerHTML = `
       <div class="card-header">
         <span class="card-category">${esc(item.category || 'unknown')}</span>
         <span class="card-deadline">📅 ${esc(deadline)}</span>
       </div>
-      <h3 class="card-title" style="margin-bottom:0.3rem;">${esc(item.title || '')}</h3>
+      <h3 class="card-title" style="margin-bottom:0.3rem;">${esc(item.title || '')}${verifyBadge}</h3>
       <div class="card-org">${esc(item.organization || 'Unknown org')}</div>
       <p class="card-desc">${esc(item.description || '')}</p>
       <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:1rem;">

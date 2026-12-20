@@ -749,5 +749,94 @@ console.log('NODE_XSS_OK');
                 self.assertIn('rel="noopener noreferrer"', content, f"Missing rel=noopener noreferrer in {fname}")
 
 
+class TestStep5TitleLinkMismatchGuard(unittest.TestCase):
+    def test_real_mismatch_cases_are_flagged_not_dropped(self):
+        today = date(2026, 12, 20)
+
+        # 1. University of York, Mumbai linking to UP Sainik School article
+        york_item = {
+            "title": "University of York, Mumbai - UG & PG Admissions 2027",
+            "link": "https://school.careers360.com/articles/up-sainik-school-admission",
+            "deadline": None,
+            "description": "Admissions 2027",
+        }
+        ok, reason, needs_review = scraper.filter_valid_opportunity(
+            york_item,
+            "https://school.careers360.com/articles/up-sainik-school-admission-2026-27",
+            today_date=today,
+            multi_item=False,
+            page_heading="UP Sainik School Admission 2026-27",
+        )
+        self.assertTrue(ok)
+        self.assertTrue(needs_review)
+        self.assertEqual(reason, "verify_link_mismatch")
+
+        # 2. Navyug School Admission linking to exams.nta.ac.in/NSSNET (trusted .ac.in domain)
+        navyug_item = {
+            "title": "Navyug School Admission 2027",
+            "link": "https://exams.nta.ac.in/NSSNET",
+            "deadline": None,
+            "description": "NSSNET 2027",
+        }
+        # Trusted domain is exempt from URL-slug check when page title matches
+        ok2, reason2, nr2 = scraper.filter_valid_opportunity(
+            navyug_item,
+            "https://school.careers360.com/articles/navyug-school-admission",
+            today_date=today,
+            multi_item=False,
+            page_heading="Navyug School Admission 2027",
+        )
+        self.assertTrue(ok2)
+        self.assertFalse(nr2)
+        self.assertEqual(reason2, "ok")
+
+        # Trusted domain is NOT exempt from page <title>/<h1> check when page heading mismatches
+        ok2_bad, _, nr2_bad = scraper.filter_valid_opportunity(
+            navyug_item,
+            "https://school.careers360.com/articles/unrelated-exam",
+            today_date=today,
+            multi_item=False,
+            page_heading="Unrelated Entrance Exam 2027",
+        )
+        self.assertTrue(ok2_bad)
+        self.assertTrue(nr2_bad)
+
+        # 3. Dr Gita Piramal Scholarship linking to Oxford article
+        piramal_item = {
+            "title": "Dr Gita Piramal Scholarship",
+            "link": "https://www.buddy4study.com/article/oxford-university-college-announces-scholarship-program-for-indian-students",
+            "deadline": None,
+            "description": "Scholarship details",
+        }
+        ok3, reason3, nr3 = scraper.filter_valid_opportunity(
+            piramal_item,
+            "https://www.buddy4study.com/article/oxford-university-college-announces-scholarship-program-for-indian-students",
+            today_date=today,
+            multi_item=False,
+            page_heading="Oxford University College Announces Scholarship Program for Indian Students",
+        )
+        self.assertTrue(ok3)
+        self.assertTrue(nr3)
+        self.assertEqual(reason3, "verify_link_mismatch")
+
+        # 4. Correct item passes without flagging
+        mht_cet_item = {
+            "title": "MHT CET (Maharashtra Common Entrance Test)",
+            "link": "https://admission.aglasem.com/mht-cet/",
+            "deadline": "2027-03-15",
+            "description": "Maharashtra CET Cell entrance test",
+        }
+        ok4, reason4, nr4 = scraper.filter_valid_opportunity(
+            mht_cet_item,
+            "https://aglasem.com/exams/mhtcet",
+            today_date=today,
+            multi_item=False,
+            page_heading="MHT CET 2027 Application Form, Exam Dates, Syllabus",
+        )
+        self.assertTrue(ok4)
+        self.assertFalse(nr4)
+        self.assertEqual(reason4, "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

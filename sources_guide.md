@@ -17,7 +17,7 @@ This guide explains how you, Angita, or Vikram sir can add and manage website so
 ## 1. How to Access the Source Manager
 
 1. Open your Ekayan Admin Panel (`admin.html`) in your browser.
-2. Enter the admin password (**admin123**) and click **Sign In**.
+2. Enter the **ADMIN_SECRET** configured on Render and click **Sign In**.
 3. At the top of the page, click the **🌐 Manage Scrape Sources** tab.
 
 You will see:

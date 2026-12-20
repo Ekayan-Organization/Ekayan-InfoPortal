@@ -157,13 +157,52 @@ _TRUSTED_APP_DOMAINS = {
     "careers360.com", "school.careers360.com", "devnetjobsindia.org",
     "www.devnetjobsindia.org", "internshala.com", "www.internshala.com"
 }
-_STOPWORDS = {"with", "from", "that", "this", "for", "and", "the", "india", "indian", "scholarship", "admission", "admissions", "program", "scheme"}
+_STOPWORDS = {
+    "with", "from", "that", "this", "for", "and", "the", "india", "indian",
+    "scholarship", "scholarships", "admission", "admissions", "fellowship",
+    "fellowships", "program", "programme", "scheme", "yojana", "school",
+    "university", "college", "institute", "exam", "exams", "entrance", "test",
+    "portal", "apply", "online", "form", "latest", "updates", "details",
+    "student", "students", "announces", "new", "all", "get", "how", "who",
+    "out", "are", "was", "you", "can", "not", "its", "per", "via",
+    "2023", "2024", "2025", "2026", "2027", "2028"
+}
+_LAST_FETCHED_HEADING_BY_URL = {}
+
+
+def extract_page_heading_from_html(html_content: str) -> str:
+    """Extract <title> and first <h1> text from raw HTML for title-vs-link consistency checks."""
+    if not html_content:
+        return ""
+    soup = BeautifulSoup(html_content, "html.parser")
+    parts = []
+    if soup.title and soup.title.string:
+        parts.append(soup.title.string.strip())
+    h1 = soup.find("h1")
+    if h1:
+        h1_text = h1.get_text(" ", strip=True)
+        if h1_text:
+            parts.append(h1_text)
+    return " ".join(parts).strip()
+
+
+def _distinctive_tokens(text: str) -> set:
+    """Return distinctive 3+ char lowercase tokens excluding generic/year stopwords."""
+    if not text:
+        return set()
+    return {t for t in re.findall(r"[a-z0-9]{3,}", text.lower()) if t not in _STOPWORDS}
 
 
 def _html_to_clean_text(html_content: str, base_url: str, content_selector: str = None) -> str:
     """Extract clean main-content text from HTML, stripping sidebars/ads with body fallback."""
     if not html_content:
         return ""
+    if base_url:
+        heading = extract_page_heading_from_html(html_content)
+        if heading:
+            _LAST_FETCHED_HEADING_BY_URL[base_url] = heading
+        else:
+            _LAST_FETCHED_HEADING_BY_URL.pop(base_url, None)
     soup = BeautifulSoup(html_content, "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
         tag.decompose()
@@ -209,10 +248,11 @@ def _is_trusted_app_domain(netloc: str) -> bool:
     return host.endswith((".gov.in", ".ac.in", ".edu.in", ".nic.in"))
 
 
-def filter_valid_opportunity(item: dict, scan_url: str, today_date: date = None, multi_item: bool = False) -> tuple:
+def filter_valid_opportunity(item: dict, scan_url: str, today_date: date = None, multi_item: bool = False, page_heading: str = "") -> tuple:
     """
     Validate an extracted opportunity deterministically.
     Returns (is_valid: bool, reason: str, needs_review: bool).
+    Flag-only on title/link mismatch (never hard-rejects); a skipped check does not mark verified.
     """
     today_d = today_date or get_today_ist()
     title = str(item.get("title") or "").strip()
@@ -253,18 +293,35 @@ def filter_valid_opportunity(item: dict, scan_url: str, today_date: date = None,
                 if parsed_ym and all((y, m) < (today_d.year, today_d.month) for m, y in parsed_ym):
                     return (False, "closed_month_cycle", False)
 
-    # 3. Confidence-tier link consistency check (single-article pages only)
+    # 3. Title vs. page <title>/<h1> and URL-slug mismatch check (flag-only, never drops)
     needs_review = False
-    if not multi_item and link.startswith("http") and canonicalize_url(link) != canonicalize_url(scan_url):
+    title_tokens = _distinctive_tokens(title)
+
+    # 3a. Single-article pages: compare extracted title against fetched page <title>/<h1>
+    # Applies to ALL domains (including trusted domains; never exempted from page-title check).
+    if not multi_item:
+        heading_tokens = _distinctive_tokens(page_heading)
+        if title_tokens and heading_tokens and not (title_tokens & heading_tokens):
+            needs_review = True
+
+    # 3b. URL-slug check on non-trusted domains (checks link's own slug and scan_url slug)
+    if not needs_review and link.startswith("http"):
         try:
             link_host = urlparse(link).netloc
         except Exception:
             link_host = ""
         if not _is_trusted_app_domain(link_host):
-            slug_tokens = {t for t in re.findall(r"[a-z0-9]{4,}", urlparse(scan_url).path.lower()) if t not in _STOPWORDS}
-            title_tokens = {t for t in re.findall(r"[a-z0-9]{4,}", title.lower()) if t not in _STOPWORDS}
-            if slug_tokens and title_tokens and not (slug_tokens & title_tokens):
+            link_slug_tokens = _distinctive_tokens(urlparse(link).path)
+            if title_tokens and link_slug_tokens and not (title_tokens & link_slug_tokens):
                 needs_review = True
+            elif canonicalize_url(link) != canonicalize_url(scan_url):
+                scan_slug_tokens = _distinctive_tokens(urlparse(scan_url).path)
+                title_compact = re.sub(r"[^a-z0-9]", "", title.lower())
+                if title_tokens and scan_slug_tokens and not (
+                    (title_tokens & scan_slug_tokens)
+                    or any(tok in title_compact for tok in scan_slug_tokens)
+                ):
+                    needs_review = True
 
     return (True, "verify_link_mismatch" if needs_review else "ok", needs_review)
 
@@ -795,8 +852,11 @@ def main(dry_run: bool = False):
                         print(f"      ⏭ Skipped (duplicate): {item_title}")
                         continue
 
+                    page_heading = _LAST_FETCHED_HEADING_BY_URL.get(scan_url, "")
                     # Pre-enrichment deterministic check
-                    ok, reason, needs_review = filter_valid_opportunity(item, scan_url, today_date=TODAY_DATE, multi_item=multi_item)
+                    ok, reason, needs_review = filter_valid_opportunity(
+                        item, scan_url, today_date=TODAY_DATE, multi_item=multi_item, page_heading=page_heading
+                    )
                     if not ok:
                         rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
                         run_stats["sources"][label]["rejected"] += 1
@@ -821,7 +881,7 @@ def main(dry_run: bool = False):
 
                     # Post-enrichment deterministic check (catches past deadlines found on detail page)
                     ok_post, reason_post, needs_review_post = filter_valid_opportunity(
-                        item, scan_url, today_date=TODAY_DATE, multi_item=multi_item
+                        item, scan_url, today_date=TODAY_DATE, multi_item=multi_item, page_heading=page_heading
                     )
                     if not ok_post:
                         rejection_counts[reason_post] = rejection_counts.get(reason_post, 0) + 1
