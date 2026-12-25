@@ -66,6 +66,13 @@
       "max_urls": 5,
       "rate_limit_sec": 2.0,
       "link_filter_keywords": ["/jobs/"]
+    },
+    {
+      "url": "https://1jobboard.org/jobs",
+      "label": "1jobboard (NGO, CSR & Impact Jobs)",
+      "category_hint": "jobs",
+      "multi_item": true,
+      "rate_limit_sec": 2.0
     }
   ]
 }
